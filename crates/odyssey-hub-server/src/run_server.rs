@@ -13,16 +13,18 @@ use tokio_util::sync::CancellationToken;
 use crate::accessories::accessory_manager;
 use crate::bind_local_socket::bind_local_socket;
 use crate::device_tasks::{self, SavedSettings, device_tasks};
+use crate::hub_service::{AppUse, HubService, ShotDelays};
 use crate::message_forwarder::MessageForwarder;
-use crate::server::{HubServer, ShotDelays};
+use crate::rpc::Rpc;
 use crate::startup_config::StartupConfig;
-use crate::{Message, ServerError};
+use crate::{Message, ServerError, Started};
 
 /// Capacity of the channel the device tasks report through.
 const DEVICE_MESSAGE_CAPACITY: usize = 12;
 
-/// Capacity of the low-level event broadcast. Tracking events arrive fast.
-const EVENT_BROADCAST_CAPACITY: usize = 256;
+/// Capacity of the low-level event broadcast. Tracking events arrive fast, and a program that falls
+/// behind by more loses the oldest ones.
+const EVENT_BROADCAST_CAPACITY: usize = 512;
 
 /// Which of the hub's long-running parts ended, as seen by the supervising loop.
 #[derive(Debug)]
@@ -30,6 +32,15 @@ enum ServerEvent {
     /// A device task message was applied to the device and dongle lists.
     MessageForwarded,
     TonicServer(Result<(), tonic::transport::Error>),
+}
+
+/// Says that the hub stopped, also when it panics. A [`HubService`] that someone keeps doesn't tell.
+struct StopNotice(mpsc::UnboundedSender<Message>);
+
+impl Drop for StopNotice {
+    fn drop(&mut self) {
+        let _ = self.0.send(Message::Stop);
+    }
 }
 
 /// How the hub finds its devices. The default is what a user's hub does.
@@ -101,10 +112,11 @@ pub async fn run_server(
     let marker_demand = crate::accessories::MarkerDemand::default();
     let marker_demand_watch = marker_demand.subscribe();
     let (accessory_radios, accessory_commands) = crate::accessories::AccessoryRadios::new();
-    let server = HubServer {
+    let hub = HubService {
         device_list: crate::device_list::DeviceList::default(),
         event_sender: event_sender.clone(),
         marker_demand,
+        app_use: AppUse::default(),
         device_list_change_sender: device_list_change_sender.clone(),
         screen_calibrations: config.screen_calibrations.clone(),
         screen_groups: config.screen_groups.clone(),
@@ -117,20 +129,25 @@ pub async fn run_server(
         app_message_sender: sender.clone(),
     };
 
-    // Writes the lists the server reads. The one other change to them is a new name, which
-    // `set_device_name` puts there.
+    // Writes the lists the hub reads. The one other change to them is a new name, which
+    // `HubDevice::rename` puts there.
     let forwarder = MessageForwarder {
-        device_list: server.device_list.clone(),
-        dongle_list: server.dongle_list.clone(),
+        device_list: hub.device_list.clone(),
+        dongle_list: hub.dongle_list.clone(),
         device_list_changed: device_list_change_sender,
         dongle_list_changed: dongle_list_change_sender,
     };
-    let device_list = server.device_list.clone();
-    let accessory_dongles = server.dongle_list.clone();
+    let device_list = hub.device_list.clone();
+    let accessory_dongles = hub.dongle_list.clone();
 
-    if let Err(e) = sender.send(Message::ServerInit(Ok(config.unreadable))) {
+    let started = Started {
+        hub: hub.clone(),
+        unreadable: config.unreadable,
+    };
+    if let Err(e) = sender.send(Message::ServerInit(Ok(started))) {
         tracing::warn!("Failed to send server init message: {}", e);
     }
+    let _stopped = StopNotice(sender.clone());
     tracing::info!("Server running at {name:?}");
 
     // Critical parts are supervised together. The optional Bluetooth manager owns its
@@ -155,7 +172,7 @@ pub async fn run_server(
         )
         .await;
     });
-    let device_task_events = server.event_sender.clone();
+    let device_task_events = hub.event_sender.clone();
     let saved = SavedSettings {
         screen_calibrations: config.screen_calibrations,
         screen_groups: config.screen_groups,
@@ -189,8 +206,8 @@ pub async fn run_server(
     let tonic_cancel = cancel_token.clone();
     let tonic_stream = stream::once(async move {
         let result = tonic::transport::Server::builder()
-            .add_service(ServiceServer::new(server.clone()))
-            .add_service(InternalServer::new(server))
+            .add_service(ServiceServer::new(Rpc(hub.clone())))
+            .add_service(InternalServer::new(Rpc(hub)))
             .serve_with_incoming_shutdown(connections, tonic_cancel.cancelled())
             .await;
         ServerEvent::TonicServer(result)

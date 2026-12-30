@@ -1,7 +1,8 @@
 //! The PAJ sensor's tunable registers: reading them, parsing the form's text, and writing them
 //! back.
 
-use odyssey_hub_client::client::DeviceClient;
+use odyssey_hub_server::HubDevice;
+use odyssey_protocol::Port;
 use odyssey_protocol::paj7025::{
     FramePeriod, FrameTiming, Gain, LargestArea, ObjectAreas, ObjectCount, OperationMode,
     Resolution, Settings,
@@ -68,11 +69,8 @@ impl Default for PajState {
     }
 }
 
-pub(super) async fn paj_load_from_device(
-    client: &DeviceClient,
-    port: u8,
-) -> eros::Result<PajState> {
-    let registers = Registers::new(client, port);
+pub(super) async fn paj_load_from_device(device: &HubDevice, port: Port) -> eros::Result<PajState> {
+    let registers = Registers::new(device, port);
     let brightness_threshold = registers.read(BRIGHTNESS_THRESHOLD).await?;
     let noise_threshold = registers.read(NOISE_THRESHOLD).await?;
     let area_threshold_min = registers.read(AREA_THRESHOLD_MIN).await?;
@@ -200,11 +198,11 @@ pub(super) fn paj_parse(state: &PajState) -> Result<Settings, Vec<FieldIssue>> {
 }
 
 pub(super) async fn paj_apply_to_device(
-    client: &DeviceClient,
-    port: u8,
+    device: &HubDevice,
+    port: Port,
     settings: &Settings,
 ) -> eros::Result<()> {
-    let registers = Registers::new(client, port);
+    let registers = Registers::new(device, port);
     let (gain_global, gain_ggh) = settings.gain.registers();
 
     registers
@@ -274,8 +272,8 @@ pub(super) fn frame_period_hint(raw: &str) -> String {
     }
 }
 
-pub(super) fn paj_load_defaults(port: u8) -> PajState {
-    let is_nf = port == 0;
+pub(super) fn paj_load_defaults(port: Port) -> PajState {
+    let is_nf = port == Port::Nf;
     PajState {
         brightness_threshold: "110".into(),
         noise_threshold: "15".into(),
@@ -314,7 +312,7 @@ mod tests {
 
     #[test]
     fn out_of_range_fields_are_refused() {
-        let mut bad = paj_load_defaults(0);
+        let mut bad = paj_load_defaults(Port::Nf);
         bad.brightness_threshold = "300".into();
         bad.resolution_y = "9000".into();
         let fields: Vec<_> = issues(paj_parse(&bad)).iter().map(|i| i.field).collect();
@@ -323,11 +321,11 @@ mod tests {
 
     #[test]
     fn settings_that_stop_the_sensor_are_refused() {
-        for port in [0, 1] {
+        for port in [Port::Nf, Port::Wf] {
             ok(paj_parse(&paj_load_defaults(port)));
         }
         let refused = |change: fn(&mut PajState)| {
-            let mut state = paj_load_defaults(0);
+            let mut state = paj_load_defaults(Port::Nf);
             change(&mut state);
             issues(paj_parse(&state))
                 .iter()
@@ -363,7 +361,7 @@ mod tests {
 
     #[test]
     fn dropdown_values_are_refused_instead_of_defaulted_or_clamped() {
-        let mut state = paj_load_defaults(0);
+        let mut state = paj_load_defaults(Port::Nf);
         state.operation_mode = "2".into();
         state.frame_subtraction = "invalid".into();
         state.gain_index = Gain::all().count().to_string();

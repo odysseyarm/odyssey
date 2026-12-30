@@ -30,11 +30,10 @@ mod shell;
 #[cfg(test)]
 mod test_app;
 mod theme;
-mod tray;
+mod title_bar;
 mod ui_state;
 mod unreadable_settings;
 mod views;
-mod window_visibility;
 mod workspace;
 
 /// Renders diagnostics only when an error becomes a cloneable UI-state message.

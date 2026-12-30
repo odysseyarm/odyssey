@@ -10,7 +10,6 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use gpui::{Context, Entity, EventEmitter, Subscription, Task};
 use odyssey_common::{MarkerPower, ScreenId};
-use odyssey_hub_client::client::{DeviceClient, RpcError};
 use odyssey_hub_common::config::{
     ExposureMode, ScreenExposurePreset, ScreenGroupChange, ScreenGroupId, screens_label,
 };
@@ -18,8 +17,7 @@ use odyssey_hub_common::screens::{
     CalibratedScreen, LookAlike, ScreenGroupChanged, ScreenGroupInfo, ScreenGroupList,
     ScreensInUse, TrackerScreens,
 };
-use tokio::sync::mpsc;
-use tokio_util::task::AbortOnDropHandle;
+use odyssey_hub_server::{HubDevice, HubError};
 
 use crate::hub::Hub;
 use crate::runtime;
@@ -91,32 +89,6 @@ pub(crate) enum Did {
         name: String,
         screens: Vec<ScreenId>,
     },
-}
-
-/// Reads a hub stream on the runtime until it ends, or the handle or the receiver goes away.
-fn follow<T, S>(
-    subscribe: impl Future<Output = Result<S, RpcError>> + Send + 'static,
-) -> (AbortOnDropHandle<()>, mpsc::Receiver<T>)
-where
-    T: Send + 'static,
-    S: futures::Stream<Item = Result<T, RpcError>> + Unpin + Send,
-{
-    let (send, receive) = mpsc::channel(1);
-    let reader = runtime::spawn(async move {
-        let mut updates = match subscribe.await {
-            Ok(updates) => updates,
-            Err(error) => {
-                tracing::warn!(%error, "Could not follow the screen groups");
-                return;
-            }
-        };
-        while let Some(Ok(update)) = updates.next().await {
-            if send.send(update).await.is_err() {
-                return;
-            }
-        }
-    });
-    (AbortOnDropHandle::new(reader), receive)
 }
 
 impl ScreenGroups {
@@ -316,25 +288,25 @@ impl ScreenGroups {
         cx.notify();
     }
 
-    fn device(&self, cx: &Context<Self>) -> Option<([u8; 6], DeviceClient)> {
+    fn device(&self, cx: &Context<Self>) -> Option<([u8; 6], HubDevice)> {
         let hub = self.hub.read(cx);
         let uuid = self.workspace.read(cx).selected_device?;
         let device = hub
             .devices
             .iter()
             .find(|device| device.uuid == uuid && device.events_connected)?;
-        Some((uuid, hub.client.as_ref()?.device(device.clone())))
+        Some((uuid, hub.service.as_ref()?.device(device.uuid)))
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         self.list.clone_from(&hub.screens);
-        let connected: Vec<([u8; 6], DeviceClient)> =
-            hub.client.as_ref().map_or_else(Vec::new, |client| {
+        let connected: Vec<([u8; 6], HubDevice)> =
+            hub.service.as_ref().map_or_else(Vec::new, |service| {
                 hub.devices
                     .iter()
                     .filter(|device| device.events_connected)
-                    .map(|device| (device.uuid, client.device(device.clone())))
+                    .map(|device| (device.uuid, service.device(device.uuid)))
                     .collect()
             });
         self.views
@@ -355,11 +327,21 @@ impl ScreenGroups {
         cx.notify();
     }
 
-    fn follow_tracker(uuid: [u8; 6], device: DeviceClient, cx: &mut Context<Self>) -> Task<()> {
+    fn follow_tracker(uuid: [u8; 6], device: HubDevice, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
-            let (_reader, mut receive) =
-                follow(async move { device.subscribe_tracker_screens().await });
-            while let Some(reply) = receive.recv().await {
+            let asked = runtime::spawn(async move { device.subscribe_tracker_screens().await });
+            let mut screens = match asked.await {
+                Ok(Ok(screens)) => screens,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "Could not follow the screen groups");
+                    futures::stream::empty().boxed()
+                }
+                Err(error) => {
+                    tracing::error!("Following the screen groups failed: {error}");
+                    futures::stream::empty().boxed()
+                }
+            };
+            while let Some(reply) = screens.next().await {
                 let update = this.update(cx, |this, cx| {
                     if let Some(view) = this.views.get_mut(&uuid) {
                         view.reply = Some(reply);
@@ -390,7 +372,7 @@ impl ScreenGroups {
     /// forgotten.
     fn change(
         &mut self,
-        change: impl Future<Output = Result<Option<Done>, RpcError>> + Send + 'static,
+        change: impl Future<Output = Result<Option<Done>, HubError>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         if self.pending {
@@ -438,10 +420,15 @@ impl ScreenGroups {
     }
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some((client, done)) = self.hub.read(cx).client().zip(self.done.as_ref()) {
+        if let Some((service, done)) = self.hub.read(cx).service().zip(self.done.as_ref()) {
             let change = done.change;
             self.change(
-                async move { client.undo_screen_group_change(change).await.map(|()| None) },
+                async move {
+                    service
+                        .undo_screen_group_change(change)
+                        .await
+                        .map(|()| None)
+                },
                 cx,
             );
         }
@@ -454,10 +441,10 @@ impl ScreenGroups {
             .filter(|(_, reply)| reply.uses != Some(ScreensInUse::Group(group)))
             .map(|(uuid, _)| uuid)
             .collect();
-        if let Some(client) = self.hub.read(cx).client() {
+        if let Some(service) = self.hub.read(cx).service() {
             self.change(
                 async move {
-                    let reply = client.move_all_trackers(group).await?;
+                    let reply = service.move_all_trackers(group).await?;
                     Ok(Some(Done::new(Did::Moved(moved), reply)))
                 },
                 cx,
@@ -479,10 +466,10 @@ impl ScreenGroups {
         group: ScreenGroupId,
         cx: &mut Context<Self>,
     ) {
-        if let Some(client) = self.hub.read(cx).client() {
+        if let Some(service) = self.hub.read(cx).service() {
             self.change(
                 async move {
-                    let reply = client.move_trackers(&trackers, group).await?;
+                    let reply = service.move_trackers(&trackers, group).await?;
                     Ok(Some(Done::new(Did::Moved(trackers), reply)))
                 },
                 cx,
@@ -504,14 +491,14 @@ impl ScreenGroups {
     /// Has these trackers take their exposure from their group again.
     pub(crate) fn share_exposure(&mut self, trackers: &[[u8; 6]], cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let Some(client) = hub.client() else {
+        let Some(service) = hub.service() else {
             return;
         };
-        let devices: Vec<DeviceClient> = hub
+        let devices: Vec<HubDevice> = hub
             .devices
             .iter()
             .filter(|device| trackers.contains(&device.uuid))
-            .map(|device| client.device(device.clone()))
+            .map(|device| service.device(device.uuid))
             .collect();
         let done = self.done.clone();
         self.change(
@@ -544,10 +531,10 @@ impl ScreenGroups {
         preset: ScreenExposurePreset,
         cx: &mut Context<Self>,
     ) {
-        if let Some(client) = self.hub.read(cx).client() {
+        if let Some(service) = self.hub.read(cx).service() {
             self.change(
                 async move {
-                    client
+                    service
                         .set_group_exposure(group, preset)
                         .await
                         .map(|()| None)
@@ -566,10 +553,10 @@ impl ScreenGroups {
             name: group.name.clone(),
             screens: group.screens.clone(),
         };
-        if let Some(client) = self.hub.read(cx).client() {
+        if let Some(service) = self.hub.read(cx).service() {
             self.change(
                 async move {
-                    let reply = client.remove_screen_group(id).await?;
+                    let reply = service.remove_screen_group(id).await?;
                     Ok(Some(Done::new(what, reply)))
                 },
                 cx,

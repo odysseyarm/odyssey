@@ -6,18 +6,15 @@
 //! message around it.
 
 mod accessory;
+mod camera;
 mod device;
 mod event;
-mod exposure;
 mod hardware_address;
-mod image;
 mod math;
 mod screen;
-mod screen_group;
 mod zero;
 
-pub use device::version_from_wire;
-pub use image::{camera_from_wire, camera_to_wire};
+pub use camera::camera_from_wire;
 
 /// Wire value of a common enum's `Unknown` variant. No proto enum defines it.
 const UNRECOGNIZED: i32 = -1;

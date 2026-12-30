@@ -1,18 +1,18 @@
 //! Camera pictures, and the reports before and after them.
 
-use odyssey_protocol::image::ImageCommand;
+use odyssey_protocol::image::{IMAGE_LEASE_RENEW_INTERVAL_MS, ImageCommand};
 use odyssey_protocol::v1::{Request, UnitMsg};
 use tokio::sync::oneshot;
+use tokio::time::Duration;
 
 use super::{
     FakeLink, Harness, Owner, WAIT, device, encode, over_cable, over_radio,
     start_handler_with_device, start_handler_with_links, start_unit_over_ble,
 };
-use crate::device_tasks::messages::{DeviceTaskMessage, TaskError};
+use crate::device_tasks::image_stream::{ImageError, ImageFrames};
+use crate::device_tasks::messages::{DeviceTaskMessage, ImpactSetting, TaskError};
 
-async fn request_images(
-    harness: &Harness,
-) -> Result<crate::device_tasks::image_stream::ImageResponseStream, tonic::Status> {
+async fn request_images(harness: &Harness) -> Result<ImageFrames, ImageError> {
     let (reply, answer) = oneshot::channel();
     harness
         .send(DeviceTaskMessage::StartImages {
@@ -20,7 +20,6 @@ async fn request_images(
                 camera: odyssey_protocol::Port::Nf,
                 fps: 5,
             },
-            renewals: crate::device_tasks::ImageRenewals(Box::pin(futures::stream::pending())),
             reply,
         })
         .await;
@@ -39,7 +38,7 @@ async fn bluetooth_carries_no_images() {
     let error = request_images(&harness)
         .await
         .expect_err("BLE is not an image transport");
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error, ImageError::NoCable);
 }
 
 #[tokio::test]
@@ -50,7 +49,7 @@ async fn image_owner_keeps_independent_reports_and_restarts_after_drop() {
     let error = request_images(&harness)
         .await
         .expect_err("one camera owner per unit");
-    assert_eq!(error.code(), tonic::Code::ResourceExhausted);
+    assert_eq!(error, ImageError::Busy);
     usb.report_impact(811).await;
     harness.expect_impact(811).await;
     drop(images);
@@ -65,6 +64,26 @@ async fn image_owner_keeps_independent_reports_and_restarts_after_drop() {
     usb.report_impact(812).await;
     harness.expect_impact(812).await;
     drop(images);
+}
+
+/// A tracker stops sending pictures once nobody renews its lease.
+#[tokio::test(start_paused = true)]
+async fn a_tracker_hears_that_its_pictures_are_still_wanted_until_nobody_takes_them() {
+    let renews =
+        |request: &Request| matches!(request, Request::ImageCommand(ImageCommand::Renew { .. }));
+    let mut usb = FakeLink::with_images(true);
+    let harness = start_handler_with_links(over_cable(usb.device.clone()));
+    let images = request_images(&harness).await.expect("image stream starts");
+    for _ in 0..3 {
+        assert!(usb.receives(renews).await);
+    }
+    drop(images);
+    assert!(
+        usb.receives(|request| matches!(request, Request::ImageCommand(ImageCommand::Stop { .. })))
+            .await
+    );
+    tokio::time::sleep(Duration::from_millis(3 * IMAGE_LEASE_RENEW_INTERVAL_MS)).await;
+    assert!(!usb.requests().iter().any(renews));
 }
 
 /// An older tracker's sensor stays in image mode until it reboots, and can't answer until then.
@@ -88,7 +107,10 @@ async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images
             address: 1,
             reply,
         },
-        |reply| DeviceTaskMessage::ReadConfig { kind: 0, reply },
+        |reply| DeviceTaskMessage::ReadConfig {
+            setting: ImpactSetting::Threshold,
+            reply,
+        },
     ];
     let writes: [Ask<()>; 3] = [
         |reply| DeviceTaskMessage::WriteRegister {
@@ -99,7 +121,7 @@ async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images
             reply,
         },
         |reply| DeviceTaskMessage::WriteConfig {
-            kind: 0,
+            setting: ImpactSetting::Threshold,
             value: 1,
             reply,
         },
@@ -114,10 +136,7 @@ async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images
         assert!(refused.to_string().contains("reboot"), "{refused}");
     }
     let ended = images.next().await.expect("the stream says why it ends");
-    assert_eq!(
-        ended.expect_err("the images end").code(),
-        tonic::Code::Aborted
-    );
+    assert_eq!(ended.expect_err("the images end"), ImageError::Interrupted);
     assert!(
         usb.requests()
             .iter()
@@ -134,7 +153,7 @@ async fn rejected_image_start_restores_sensor_subscriptions() {
     let error = request_images(&harness)
         .await
         .expect_err("the unit refuses image capture");
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error, ImageError::Unsupported);
     usb.report_impact(813).await;
     harness.expect_impact(813).await;
 }
@@ -192,9 +211,9 @@ async fn image_frames_use_the_cable_and_end_when_it_is_pulled() {
     let error = tokio::time::timeout(WAIT, images.next())
         .await
         .expect("disconnect terminates stream")
-        .expect("disconnect has a status")
+        .expect("disconnect has a reason")
         .expect_err("USB detach invalidates image session");
-    assert_eq!(error.code(), tonic::Code::Aborted);
+    assert_eq!(error, ImageError::Interrupted);
     assert!(images.next().await.is_none());
     assert!(
         !ble.requests()

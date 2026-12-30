@@ -1,10 +1,7 @@
 //! Reads and writes sensor registers through the hub, one byte per call.
 
-use odyssey_hub_client::client::DeviceClient;
-
-/// Sensor ports on the device: the near-field sensor and the wide-field one.
-pub(super) const NEAR_FIELD_PORT: u8 = 0;
-pub(super) const WIDE_FIELD_PORT: u8 = 1;
+use odyssey_hub_server::HubDevice;
+use odyssey_protocol::Port;
 
 /// One byte-wide sensor register.
 #[derive(Clone, Copy)]
@@ -39,27 +36,27 @@ impl<const N: usize> RegisterRun<N> {
 
 /// Register access to one sensor port of one device, through the hub.
 ///
-/// Multi-byte values go one RPC per byte, low byte first.
+/// Multi-byte values go one call per byte, low byte first.
 pub(super) struct Registers<'a> {
-    client: &'a DeviceClient,
-    port: u8,
+    device: &'a HubDevice,
+    port: Port,
 }
 
 impl<'a> Registers<'a> {
-    pub(super) fn new(client: &'a DeviceClient, port: u8) -> Self {
-        Self { client, port }
+    pub(super) fn new(device: &'a HubDevice, port: Port) -> Self {
+        Self { device, port }
     }
 
     pub(super) async fn read(&self, register: Register) -> eros::Result<u8> {
         let value = self
-            .client
+            .device
             .read_register(self.port, register.bank, register.addr)
             .await?;
         Ok(value)
     }
 
     pub(super) async fn write(&self, register: Register, value: u8) -> eros::Result<()> {
-        self.client
+        self.device
             .write_register(self.port, register.bank, register.addr, value)
             .await?;
         Ok(())

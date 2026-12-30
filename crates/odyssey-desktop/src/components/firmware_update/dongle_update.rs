@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use futures::StreamExt as _;
 use gpui::{AnyElement, IntoElement as _, ParentElement as _, Styled as _, div};
-use odyssey_hub_client::client::{DongleInfo, DongleState};
+use odyssey_hub_common::dongle::{DongleInfo, DongleState};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::dongle::DongleTarget;
 use odyssey_hub_server::firmware::{self, FirmwareEntry, FirmwareManifest};
@@ -241,9 +241,7 @@ pub(crate) fn dongle_updates(
         } else {
             message
         };
-        let Some(entry) = entry.or(retained_entry).filter(|_| {
-            job.is_some() || target.factory_bootloader || dongle_state != DongleState::Unknown
-        }) else {
+        let Some(entry) = entry.or(retained_entry) else {
             if let Some(message) = message {
                 shown.push(DongleUpdate {
                     content: div()

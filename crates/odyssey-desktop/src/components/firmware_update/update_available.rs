@@ -4,9 +4,9 @@ use gpui::{
     AnyElement, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Styled as _, TestSupportExt as _, div,
 };
-use odyssey_hub_client::client::Client;
 use odyssey_hub_common::config::FirmwareFailure;
 use odyssey_hub_common::device::{Device, DeviceGate};
+use odyssey_hub_server::HubService;
 use odyssey_hub_server::firmware::FirmwareManifest;
 
 use super::update_check::format_version;
@@ -32,7 +32,7 @@ pub(super) fn update_available(
     device: &Device,
     manifest: Option<&FirmwareManifest>,
     manager: &FirmwareUpdateManager,
-    client: Option<Client>,
+    service: Option<HubService>,
     offer: &Offer<'_>,
     p: &Palette,
 ) -> AnyElement {
@@ -142,7 +142,7 @@ pub(super) fn update_available(
                 device_type.clone(),
                 vid,
                 pid,
-                client.clone(),
+                service.clone(),
             );
         }),
     )

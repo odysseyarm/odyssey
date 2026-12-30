@@ -29,10 +29,8 @@ pub(crate) use handler::check_exposure;
 #[cfg(feature = "sim")]
 pub(crate) use manager::Simulation;
 pub(crate) use manager::device_tasks;
-#[cfg(test)]
-pub(crate) use messages::BondedTracker;
+pub use messages::ImpactSetting;
 pub(crate) use messages::{
-    AccessoryReply, DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, ImageRenewals,
-    Message, Reply, SystemPairingOutcome, TaskError,
+    AccessoryReply, DeviceTaskMessage, DongleTaskMessage, Message, Reply, TaskError,
 };
 pub(crate) use tracking::ZeroAnchor;

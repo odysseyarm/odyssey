@@ -1,10 +1,10 @@
 //! Changes to the hub's accessory list. The list shows them only once the hub accepts them.
 
 use gpui::Context;
-use odyssey_hub_client::client::{Client, ClientError};
 use odyssey_hub_common::accessory::{
     AccessoryAssignment, AccessoryProblem, AccessoryType, NewAccessory,
 };
+use odyssey_hub_server::{HubError, HubService};
 use tokio::task::JoinError;
 
 use super::{AccessoriesView, PairingWindow, pairing_expiry, pairing_window, unix_time_ms};
@@ -18,7 +18,7 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
-    fn of(outcome: Result<Result<(), ClientError>, JoinError>) -> Result<(), Self> {
+    fn of(outcome: Result<Result<(), HubError>, JoinError>) -> Result<(), Self> {
         outcome
             .map_err(|error| Self::Other(error.to_string()))?
             .map_err(Self::from)
@@ -33,11 +33,12 @@ impl Failure {
     }
 }
 
-impl From<ClientError> for Failure {
-    fn from(error: ClientError) -> Self {
-        error
-            .accessory_problem()
-            .map_or_else(|| Self::Other(error.to_string()), Self::Known)
+impl From<HubError> for Failure {
+    fn from(error: HubError) -> Self {
+        error.accessory_problem().map_or_else(
+            || Self::Other(error.to_string()),
+            |problem| Self::Known(problem.clone()),
+        )
     }
 }
 
@@ -63,7 +64,7 @@ impl AccessoriesView {
             cx.notify();
             return;
         }
-        let Some(client) = self.hub.read(cx).client() else {
+        let Some(service) = self.hub.read(cx).service() else {
             self.edit_error = Some("Couldn't pair the accessory. Odyssey isn't ready yet. Wait a moment and try again.".into());
             cx.notify();
             return;
@@ -74,7 +75,7 @@ impl AccessoriesView {
         cx.spawn(async move |this, cx| {
             let sent = accessory.clone();
             let outcome =
-                runtime::spawn(async move { client.enroll_accessory(id, sent).await }).await;
+                runtime::spawn(async move { service.enroll_accessory(id, sent).await }).await;
             let _ = this.update(cx, |this, cx| {
                 match Failure::of(outcome) {
                     Ok(()) => {
@@ -114,7 +115,7 @@ impl AccessoriesView {
         if self.is_radio_busy() || self.is_changing(id) {
             return;
         }
-        let Some(client) = self.hub.read(cx).client() else {
+        let Some(service) = self.hub.read(cx).service() else {
             self.edit_error = Some("Couldn't reset automatic mode. Odyssey isn't ready yet. Wait a moment and try again.".into());
             cx.notify();
             return;
@@ -123,7 +124,7 @@ impl AccessoriesView {
         self.edit_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let outcome = runtime::spawn(async move { client.reset_marker_mode(id).await }).await;
+            let outcome = runtime::spawn(async move { service.reset_marker_mode(id).await }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(failure) = Failure::of(outcome) {
                     this.edit_error = Some(failure.text(
@@ -139,8 +140,8 @@ impl AccessoriesView {
     }
 
     pub(super) fn forget(&mut self, id: [u8; 6], cx: &mut Context<'_, Self>) {
-        self.commit(id, cx, async move |client| {
-            client.forget_accessory(id).await
+        self.commit(id, cx, async move |service| {
+            service.forget_accessory(id).await
         });
     }
 
@@ -151,8 +152,8 @@ impl AccessoriesView {
         assignment: Option<AccessoryAssignment>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.commit(id, cx, async move |client| {
-            client.assign_accessory(id, assignment).await
+        self.commit(id, cx, async move |service| {
+            service.assign_accessory(id, assignment).await
         });
     }
 
@@ -171,22 +172,22 @@ impl AccessoriesView {
         &mut self,
         id: [u8; 6],
         cx: &mut Context<'_, Self>,
-        change: impl FnOnce(Client) -> F,
+        change: impl FnOnce(HubService) -> F,
     ) where
-        F: Future<Output = Result<(), ClientError>> + Send + 'static,
+        F: Future<Output = Result<(), HubError>> + Send + 'static,
     {
         if self.is_changing(id) {
             return;
         }
         self.edit_error = None;
         cx.notify();
-        let Some(client) = self.hub.read(cx).client() else {
+        let Some(service) = self.hub.read(cx).service() else {
             self.edit_error = Some("Couldn't save the accessory change. Odyssey isn't ready yet. Wait a moment and try again.".into());
             self.forget_shown_assignments();
             return;
         };
         self.saving.insert(id);
-        let change = runtime::spawn(change(client));
+        let change = runtime::spawn(change(service));
         cx.spawn(async move |this, cx| {
             let outcome = change
                 .await

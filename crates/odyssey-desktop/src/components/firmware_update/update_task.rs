@@ -5,8 +5,8 @@
 //! - A wired ATS Lite (`Transport::Usb`) running an application that offers nRF DFU data
 //!   objects: the app stages the images, [`run_ota`], and the unit installs them when it
 //!   resets. Begin, Commit, and confirmation travel as OTA frames through the hub
-//!   (`DeviceClient::exchange_ota`). Image data travels as nRF DFU objects
-//!   (`DeviceClient::write_ota_object`). The unit has to report a bootloader at the OTA
+//!   (`HubDevice::exchange_ota`). Image data travels as nRF DFU objects
+//!   (`HubDevice::write_ota_object`). The unit has to report a bootloader at the OTA
 //!   floor (`RADIO_OTA_MIN_BOOTLOADER` in `update_manager.rs`), and a release that needs a
 //!   newer stage2 bootloader carries one that OTA stages first.
 //! - Any other wired ATS Lite, including one in its stage2 bootloader: DFU over USB.
@@ -33,7 +33,6 @@ use std::time::Duration;
 use backon::Retryable as _;
 use eros::Context as _;
 use futures::FutureExt as _;
-use odyssey_hub_client::client::{Client, DeviceClient};
 use odyssey_hub_common::config::{FirmwareFailure, UpdateImage};
 use odyssey_hub_common::device::{
     Availability, Device, DeviceGate, DfuMode, EventsTransport, Transport,
@@ -43,6 +42,7 @@ use odyssey_hub_server::firmware::ota::{
     self as host_ota, Expected, Images, OtaError, OtaTransport, VerifiedImage,
 };
 use odyssey_hub_server::firmware::{self, FirmwareManifest};
+use odyssey_hub_server::{HubDevice, HubService};
 use odyssey_protocol::ota::Image;
 
 use super::dfu_session::{DfuSession, Flashed};
@@ -83,7 +83,7 @@ pub(super) fn start_firmware_update(
     device_type: String,
     vid: u16,
     pid: u16,
-    client: Option<Client>,
+    service: Option<HubService>,
 ) {
     let device_uuid = device.uuid;
 
@@ -104,7 +104,7 @@ pub(super) fn start_firmware_update(
                     device_type,
                     vid,
                     pid,
-                    client,
+                    service,
                 },
                 Trigger::Click,
             )
@@ -147,7 +147,7 @@ pub(super) fn resume_firmware_update(
                     device_type,
                     vid,
                     pid,
-                    client: None,
+                    service: None,
                 },
                 Trigger::Resume,
             )
@@ -231,7 +231,7 @@ struct UpdateJob {
     device_type: String,
     vid: u16,
     pid: u16,
-    client: Option<Client>,
+    service: Option<HubService>,
 }
 
 async fn run_firmware_update(
@@ -245,7 +245,7 @@ async fn run_firmware_update(
         device_type,
         vid,
         pid,
-        client,
+        service,
     } = job;
     let session = DfuSession {
         manager,
@@ -402,9 +402,9 @@ async fn run_firmware_update(
         .context("Reading the firmware stopped unexpectedly")??
     };
     if over_ota {
-        let client = client
+        let service = service
             .ok_or_else(|| eros::error!("Odyssey isn't ready yet. Wait a moment and try again."))?;
-        return run_ota(manager, client, device, firmware_entry, &downloads).await;
+        return run_ota(manager, service, device, firmware_entry, &downloads).await;
     }
 
     // Stage2 refuses the net core and the bootloader while stage1 has not confirmed the
@@ -453,8 +453,8 @@ async fn run_firmware_update(
     }
 
     if is_ats_lite(&device_type) {
-        let client = client
-            .or_else(|| manager.client())
+        let service = service
+            .or_else(|| manager.service())
             .ok_or_else(|| eros::error!("Odyssey isn't ready yet. Wait a moment and try again."))?;
         let app = manager
             .devices()
@@ -465,14 +465,14 @@ async fn run_firmware_update(
             .context("The tracker disconnected before confirming the update.")?;
         if netcore_deferred {
             session.set_state(FirmwareUpdateState::FinishingNetCore);
-            return run_ota(manager, client, app, firmware_entry, &downloads).await;
+            return run_ota(manager, service, app, firmware_entry, &downloads).await;
         }
         session.set_state(FirmwareUpdateState::Verifying);
         let mut transport = HubOtaTransport {
             manager,
             uuid: session.uuid,
-            device: client.device(app),
-            client,
+            device: service.device(app.uuid),
+            service,
         };
         let result = host_ota::query_until_ready(&mut transport).await;
         return finish_update(manager, session.uuid, firmware_entry, result.map(|_| ()));
@@ -509,7 +509,7 @@ fn finish_update(
 /// whether the net core is written.
 async fn run_ota(
     manager: &FirmwareUpdateManager,
-    client: Client,
+    service: HubService,
     device: Device,
     entry: &firmware::FirmwareEntry,
     downloads: &Downloads,
@@ -550,8 +550,8 @@ async fn run_ota(
         });
     let mut transport = HubOtaTransport {
         manager,
-        client: client.clone(),
-        device: client.device(device.clone()),
+        service: service.clone(),
+        device: service.device(device.uuid),
         uuid: device.uuid,
     };
     let sent = host_ota::send(
@@ -594,15 +594,15 @@ impl DfuSession<'_> {
     ) -> eros::Result<()> {
         self.set_state(FirmwareUpdateState::Verifying);
         let deadline = tokio::time::Instant::now() + TRIAL_CONFIRM_TIMEOUT;
-        let (client, app) = loop {
-            if let Some(client) = self.manager.client()
+        let (service, app) = loop {
+            if let Some(service) = self.manager.service()
                 && let Some(app) = self.manager.devices().into_iter().find(|device| {
                     device.uuid == self.uuid
                         && device.transport == Transport::Usb
                         && !is_in_bootloader(device)
                 })
             {
-                break (client, app);
+                break (service, app);
             }
             if tokio::time::Instant::now() >= deadline {
                 eros::bail!(
@@ -618,8 +618,8 @@ impl DfuSession<'_> {
         let mut transport = HubOtaTransport {
             manager: self.manager,
             uuid: self.uuid,
-            device: client.device(app),
-            client,
+            device: service.device(app.uuid),
+            service,
         };
         match host_ota::query_until_ready(&mut transport).await {
             Ok(_) => Ok(()),
@@ -633,12 +633,12 @@ impl DfuSession<'_> {
     }
 }
 
-/// Carries OTA frames through the hub's `exchange_ota` RPC and watches the
+/// Carries OTA frames through the hub's `exchange_ota` and watches the
 /// hub's device list for the unit to come back on the new versions.
 struct HubOtaTransport<'a> {
     manager: &'a FirmwareUpdateManager,
-    client: Client,
-    device: DeviceClient,
+    service: HubService,
+    device: HubDevice,
     uuid: [u8; 6],
 }
 
@@ -688,20 +688,18 @@ impl OtaTransport for HubOtaTransport<'_> {
             .set_state(self.uuid, FirmwareUpdateState::Verifying);
         let deadline = tokio::time::Instant::now() + OTA_RECONNECT_TIMEOUT;
         loop {
-            if let Ok(devices) = self.client.get_device_list().await
-                && devices.iter().any(|device| {
-                    device.uuid == self.uuid
-                        && expected
-                            .app
-                            .is_none_or(|app| device.firmware_identity == *app)
-                        && expected
-                            .netcore
-                            .is_none_or(|netcore| device.netcore_version == *netcore)
-                        && expected
-                            .bootloader
-                            .is_none_or(|bootloader| device.bootloader_version == *bootloader)
-                })
-            {
+            if self.service.device_list().iter().any(|device| {
+                device.uuid == self.uuid
+                    && expected
+                        .app
+                        .is_none_or(|app| device.firmware_identity == *app)
+                    && expected
+                        .netcore
+                        .is_none_or(|netcore| device.netcore_version == *netcore)
+                    && expected
+                        .bootloader
+                        .is_none_or(|bootloader| device.bootloader_version == *bootloader)
+            }) {
                 return Ok(true);
             }
             if tokio::time::Instant::now() >= deadline {

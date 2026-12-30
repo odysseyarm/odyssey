@@ -1,24 +1,15 @@
+use odyssey_hub_common as common;
 use odyssey_hub_common::accessory::AccessoryProblem;
+use tokio::sync::{mpsc, watch};
 
 use super::*;
+use crate::device_tasks::DeviceTaskMessage;
+use crate::hub_service::hub;
 
-fn server() -> HubServer {
-    HubServer {
-        device_list: DeviceList::default(),
-        event_sender: broadcast::channel(1).0,
-        marker_demand: crate::accessories::MarkerDemand::default(),
-        device_list_change_sender: watch::Sender::default(),
-        screen_calibrations: ScreenCalibrations::default(),
-        screen_groups: ScreenGroupStore::default(),
-        shot_delays: ShotDelays::default(),
-        accessories: AccessoryStore::default(),
-        accessory_connections: watch::Sender::default(),
-        accessory_radios: crate::accessories::AccessoryRadios::new().0,
-        dongle_list: DongleList::default(),
-        dongle_list_change_sender: watch::Sender::default(),
-        app_message_sender: mpsc::unbounded_channel().0,
-    }
+fn server() -> Rpc {
+    Rpc(hub())
 }
+
 #[tokio::test]
 async fn radio_rpc_stream_preserves_unknown_capacity_fixed_route_errors_and_clone_connection() {
     use common::accessory::{
@@ -32,7 +23,7 @@ async fn radio_rpc_stream_preserves_unknown_capacity_fixed_route_errors_and_clon
     use tokio_util::sync::CancellationToken;
 
     let server = server();
-    let snapshots = server.accessory_radios.snapshots.clone();
+    let snapshots = server.0.accessory_radios.snapshots.clone();
     let mut native = AccessoryRadioInfo {
         radio: AccessoryRadio::Native {
             id: "00:11:22:33:44:55".into(),
@@ -158,6 +149,7 @@ async fn the_screen_list_follows_the_calibrations() {
         screen(5, Matrix3::zeros()),
     ];
     server
+        .0
         .screen_calibrations
         .store(std::sync::Arc::new(calibrations.into_iter().collect()));
     let list = tokio::time::timeout(std::time::Duration::from_secs(2), lists.next())
@@ -179,11 +171,10 @@ async fn the_screen_list_follows_the_calibrations() {
 
 #[tokio::test]
 async fn rpc_arguments_are_rejected_before_narrowing_or_mutating_state() {
-    use odyssey_hub_server_interface::internal_server::Internal as _;
     use odyssey_hub_server_interface::service_server::Service as _;
     use odyssey_hub_server_interface::{
-        Device, ReadConfigRequest, ReadRegisterRequest, ScreenInfoByIdRequest, SetShotDelayRequest,
-        WriteConfigRequest, WriteRegisterRequest, WriteVendorRequest,
+        Device, ReadRegisterRequest, ScreenInfoByIdRequest, SetShotDelayRequest,
+        WriteRegisterRequest, WriteVendorRequest,
     };
     use tonic::{Code, Request};
 
@@ -202,7 +193,7 @@ async fn rpc_arguments_are_rejected_before_narrowing_or_mutating_state() {
         .await
         .unwrap_err();
     assert_eq!(error.code(), Code::InvalidArgument);
-    assert_eq!(server.shot_delays.get([1; 6]), None);
+    assert_eq!(server.0.device([1; 6]).shot_delay().await, 0);
     server
         .set_shot_delay(Request::new(SetShotDelayRequest {
             device: device(),
@@ -210,7 +201,7 @@ async fn rpc_arguments_are_rejected_before_narrowing_or_mutating_state() {
         }))
         .await
         .unwrap();
-    assert_eq!(server.shot_delays.get([1; 6]), Some(u16::MAX));
+    assert_eq!(server.0.device([1; 6]).shot_delay().await, u16::MAX);
 
     let error = server
         .get_screen_info_by_id(Request::new(ScreenInfoByIdRequest { id: 256 }))
@@ -235,24 +226,6 @@ async fn rpc_arguments_are_rejected_before_narrowing_or_mutating_state() {
             bank: 0,
             address: 0,
             data: 0,
-        }))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code(), Code::InvalidArgument);
-
-    let error = server
-        .read_config(Request::new(ReadConfigRequest {
-            device: device(),
-            kind: 256,
-        }))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code(), Code::InvalidArgument);
-    let error = server
-        .write_config(Request::new(WriteConfigRequest {
-            device: device(),
-            kind: 0,
-            value: 256,
         }))
         .await
         .unwrap_err();
@@ -291,7 +264,6 @@ async fn rpc_arguments_are_rejected_before_narrowing_or_mutating_state() {
 async fn a_zero_call_answers_with_what_came_of_it() {
     use odyssey_hub_common::zero::ZeroOutcome;
     use odyssey_hub_server_interface::Device;
-    use odyssey_hub_server_interface::internal_server::Internal as _;
     use odyssey_hub_server_interface::service_server::Service as _;
     use tonic::Request;
 
@@ -303,52 +275,66 @@ async fn a_zero_call_answers_with_what_came_of_it() {
         ..Default::default()
     };
     let (commands, mut tracker_task) = mpsc::channel(4);
-    server.device_list.serve(tracker, commands);
+    server.0.device_list.serve(tracker, commands);
     let answer = full.clone();
     tokio::spawn(async move {
-        while let Some(command) = tracker_task.recv().await {
-            let (reply, outcome) = match command {
-                DeviceTaskMessage::SaveZero(reply) => (reply, answer.clone()),
-                DeviceTaskMessage::UndoZeroChange(reply) => (reply, ZeroOutcome::NothingToPutBack),
-                other => panic!("nobody sent {other:?}"),
-            };
-            reply.send(Ok(outcome)).expect("the call waits for it");
-        }
+        let Some(DeviceTaskMessage::SaveZero(reply)) = tracker_task.recv().await else {
+            panic!("nobody sent anything else");
+        };
+        reply.send(Ok(answer)).expect("the call waits for it");
     });
-    let saved = server.save_zero(Request::new(device.clone())).await;
+    let saved = server.save_zero(Request::new(device)).await;
     assert_eq!(ZeroOutcome::from(saved.unwrap().into_inner()), full);
-    let undone = server.undo_zero_change(Request::new(device)).await;
-    let undone = ZeroOutcome::from(undone.unwrap().into_inner());
-    assert_eq!(undone, ZeroOutcome::NothingToPutBack);
 }
 
-/// A tracker's task can be seconds behind with its messages. A delay sent through them would
-/// then replace the one that was set after it.
+/// Apps can't know the sight offset that the user measured.
 #[tokio::test]
-async fn a_shot_delay_never_waits_for_the_trackers_task() {
+async fn an_app_that_gives_no_sight_offset_keeps_the_one_of_the_tracker() {
+    use nalgebra::Translation3;
+    use odyssey_hub_common::zero::ZeroOutcome;
     use odyssey_hub_server_interface::service_server::Service as _;
-    use odyssey_hub_server_interface::{Device, SetShotDelayRequest};
+    use odyssey_hub_server_interface::{Device, Vector2, Vector3, ZeroRequest};
     use tonic::Request;
 
     let server = server();
     let tracker = crate::device_list::tests::device(1);
-    let uuid = tracker.uuid;
+    let uuid = tracker.uuid.to_vec();
     let (commands, mut tracker_task) = mpsc::channel(4);
-    server.device_list.serve(tracker, commands);
-    for delay_ms in [10, 20] {
-        server
-            .set_shot_delay(Request::new(SetShotDelayRequest {
-                device: Some(Device {
-                    uuid: uuid.to_vec(),
-                    ..Default::default()
-                }),
-                delay_ms,
-            }))
-            .await
-            .unwrap();
+    server.0.device_list.serve(tracker, commands);
+    let sights = tokio::spawn(async move {
+        let mut sights = Vec::new();
+        while let Some(command) = tracker_task.recv().await {
+            let DeviceTaskMessage::Zero {
+                translation, reply, ..
+            } = command
+            else {
+                panic!("nobody sent {command:?}");
+            };
+            sights.push(translation);
+            reply.send(Ok(ZeroOutcome::Done)).expect("the call waits");
+        }
+        sights
+    });
+    let sight = Vector3 {
+        x: 0.0,
+        y: 0.05,
+        z: 0.0,
+    };
+    for translation in [Some(sight), None] {
+        let request = ZeroRequest {
+            device: Some(Device {
+                uuid: uuid.clone(),
+                ..Default::default()
+            }),
+            translation,
+            target: Some(Vector2 { x: 0.5, y: 0.5 }),
+            tracking_event: None,
+        };
+        server.zero(Request::new(request)).await.unwrap();
     }
-    assert_eq!(server.shot_delay_or_default(uuid).await, 20);
-    assert!(tracker_task.try_recv().is_err(), "nothing can set 10 again");
+    drop(server);
+    let given = Translation3::new(0.0, 0.05, 0.0);
+    assert_eq!(sights.await.unwrap(), [Some(given), None]);
 }
 
 #[tokio::test]
@@ -375,7 +361,7 @@ async fn event_rpc_demand_aggregates_screens_and_releases_idle_disconnected_clie
     }
 
     let server = server();
-    let mut demand = server.marker_demand.subscribe();
+    let mut demand = server.0.marker_demand.subscribe();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let cancel = CancellationToken::new();
@@ -456,7 +442,7 @@ async fn cancelling_event_consumer_releases_demand_without_device_events() {
     use tonic::Request;
 
     let server = server();
-    let mut demand = server.marker_demand.subscribe();
+    let mut demand = server.0.marker_demand.subscribe();
     let stream = server
         .subscribe_events(Request::new(SubscribeEventsRequest::default()))
         .await
@@ -472,179 +458,29 @@ async fn cancelling_event_consumer_releases_demand_without_device_events() {
     assert_eq!(*demand.borrow(), [0; 6]);
 }
 
-#[test]
-fn a_subscriber_gets_the_current_state_and_then_the_newest() {
-    use futures::FutureExt as _;
-
-    let state = watch::Sender::new(1);
-    let mut replies = reply_stream(state.subscribe(), |value| value * 10);
-    let mut next = || {
-        replies
-            .next()
-            .now_or_never()
-            .map(|reply| reply.transpose().unwrap())
-    };
-    state.send_replace(2);
-    assert_eq!(
-        next(),
-        Some(Some(20)),
-        "a change before the first reply counts"
-    );
-    assert_eq!(next(), None);
-    state.send_replace(3);
-    state.send_replace(4);
-    drop(state);
-    assert_eq!(next(), Some(Some(40)));
-    assert_eq!(next(), Some(None), "the hub is gone");
-}
-
-#[test]
-fn an_accessory_is_connected_only_as_it_is_saved() {
-    use common::accessory::{AccessoryInfo, AccessoryRadio, AccessoryType};
-
-    let magazine = AccessoryInfo::with_defaults("magazine", AccessoryType::DryFireMag);
-    let renamed = AccessoryInfo {
-        name: "renamed".to_owned(),
-        ..magazine.clone()
-    };
-    let another_type = AccessoryInfo::with_defaults("magazine", AccessoryType::MantisX);
-    let another_radio = AccessoryInfo {
-        radio: AccessoryRadio::Dongle { id: "A".to_owned() },
-        ..magazine.clone()
-    };
-    let used = |connected| AccessoryMap::from([([1; 6], (magazine.clone(), connected))]);
-    for (saved, connections, connected) in [
-        (&magazine, used(true), true),
-        (&magazine, used(false), false),
-        (&magazine, AccessoryMap::new(), false),
-        (&renamed, used(true), true),
-        (&another_type, used(true), false),
-        (&another_radio, used(true), false),
-    ] {
-        let map = accessory_map(&[([1; 6], saved.clone())].into(), &connections);
-        let expected = AccessoryMap::from([([1; 6], (saved.clone(), connected))]);
-        assert_eq!(map, expected);
-    }
-    // One that is still pairing isn't saved yet.
-    assert_eq!(
-        accessory_map(&AccessoryInfoMap::new(), &used(true)),
-        AccessoryMap::new()
-    );
-}
-
-/// The accessory manager can see a connection come up while a change to the settings goes out.
+/// Desktop asks before it closes while an app needs the hub.
 #[tokio::test]
-async fn subscribers_end_on_the_newest_accessory_map() {
-    use common::accessory::{AccessoryAssignment, AccessoryInfo, AccessoryType};
-    use futures::FutureExt as _;
+async fn an_app_uses_the_hub_as_long_as_it_follows_the_trackers() {
+    use odyssey_hub_server_interface::SubscribeEventsRequest;
     use odyssey_hub_server_interface::service_server::Service as _;
-    use odyssey_hub_server_interface::{
-        AssignAccessoryRequest, ForgetAccessoryRequest, SubscribeAccessoryMapRequest,
-    };
     use tonic::Request;
 
     let server = server();
-    let mut info = AccessoryInfo::with_defaults("magazine", AccessoryType::DryFireMag);
-    let added = info.clone();
-    let add = |accessories: &mut AccessoryInfoMap| {
-        accessories.insert([1; 6], added);
-        Ok(())
+    let follow = async |passive_tracking| {
+        let request = SubscribeEventsRequest {
+            passive_tracking,
+            screen_id: None,
+        };
+        let events = server.subscribe_events(Request::new(request)).await;
+        events.unwrap().into_inner()
     };
-    let mut maps = server
-        .subscribe_accessory_map(Request::new(SubscribeAccessoryMapRequest {}))
-        .await
-        .unwrap()
-        .into_inner();
-    let mut sent = || -> Option<AccessoryMap> {
-        let reply = maps.next().now_or_never()?.unwrap().unwrap();
-        Some(reply.try_into().unwrap())
-    };
-    assert_eq!(sent(), Some(AccessoryMap::new()));
-
-    server.accessories.edit(add).await.unwrap();
-    assert_eq!(sent(), Some([([1; 6], (info.clone(), false))].into()));
-
-    let device = AccessoryAssignment::Device([1, 2, 3, 4, 5, 6]);
-    server
-        .assign_accessory(Request::new(AssignAccessoryRequest::from((
-            [1; 6],
-            Some(device),
-        ))))
-        .await
-        .unwrap();
-    // The manager doesn't know the new device yet.
-    server
-        .accessory_connections
-        .send_replace([([1; 6], (info.clone(), true))].into());
-    info.assign(Some(device)).unwrap();
-    assert_eq!(sent(), Some([([1; 6], (info.clone(), true))].into()));
-    server
-        .accessory_connections
-        .send_replace([([1; 6], (info.clone(), true))].into());
-    assert_eq!(sent(), None, "nothing changed for a client");
-    let disconnected = AccessoryMap::from([([1; 6], (info, false))]);
-    server
-        .accessory_connections
-        .send_replace(disconnected.clone());
-    assert_eq!(sent(), Some(disconnected));
-
-    let forget = || Request::new(ForgetAccessoryRequest::from([1; 6]));
-    server.forget_accessory(forget()).await.unwrap();
-    assert_eq!(sent(), Some(AccessoryMap::new()));
-    let missing = server.forget_accessory(forget()).await.unwrap_err();
-    assert_eq!(missing.code(), tonic::Code::NotFound);
-}
-
-#[test]
-fn unreported_versions_are_left_out_of_the_dongle_reply() {
-    let dongle = DongleInfo {
-        id: "serial".to_owned(),
-        protocol_version: [0, 0, 0],
-        firmware_version: [0, 4, 0],
-        firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
-        connected_devices: vec![[1; 6]],
-        bonded_trackers: Vec::new(),
-        state: DongleState::Ready,
-    };
-
-    let reply = dongle_list_reply_from(&[dongle]);
-
-    let reply = &reply.dongle_list[0];
-    assert_eq!(reply.protocol_version, None);
-    assert_eq!(
-        reply.firmware_version.as_ref().map(|v| (v.major, v.minor)),
-        Some((0, 4))
-    );
-    assert_eq!(reply.connected_devices, vec![vec![1; 6]]);
-}
-
-#[test]
-fn a_dongle_outside_the_protocol_range_reports_its_state() {
-    let dongle = |state| DongleInfo {
-        id: "serial".to_owned(),
-        protocol_version: [0, 0, 0],
-        firmware_version: [0, 0, 0],
-        firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
-        connected_devices: Vec::new(),
-        bonded_trackers: Vec::new(),
-        state,
-    };
-
-    let reply = dongle_list_reply_from(&[
-        dongle(DongleState::UpdateRequired),
-        dongle(DongleState::DesktopUpdateRequired),
-        dongle(DongleState::Refused(Refusal::NoPermission)),
-        dongle(DongleState::Refused(Refusal::InUse)),
-    ]);
-
-    let states: Vec<i32> = reply.dongle_list.iter().map(|d| d.state).collect();
-    assert_eq!(
-        states,
-        [
-            odyssey_hub_server_interface::DongleState::UpdateRequired as i32,
-            odyssey_hub_server_interface::DongleState::DesktopUpdateRequired as i32,
-            odyssey_hub_server_interface::DongleState::NoUsbPermission as i32,
-            odyssey_hub_server_interface::DongleState::UsbInUse as i32,
-        ]
-    );
+    let watching = follow(true).await;
+    assert!(!server.0.is_used_by_apps(), "one that only watches");
+    let games = [follow(false).await, follow(false).await];
+    drop(watching);
+    for game in games {
+        assert!(server.0.is_used_by_apps());
+        drop(game);
+    }
+    assert!(!server.0.is_used_by_apps());
 }

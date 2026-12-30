@@ -133,7 +133,7 @@ impl Wizard {
     }
 
     fn server_ready(cx: &App) -> bool {
-        cx.global::<HubHandle>().0.read(cx).client.is_some()
+        cx.global::<HubHandle>().0.read(cx).service.is_some()
     }
 
     /// Skips Setup when the command line already answered it: a monitor was

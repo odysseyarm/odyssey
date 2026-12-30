@@ -421,7 +421,9 @@ async fn send(
             Some(device) => {
                 let device = client.device(device);
                 match request.change {
-                    Change::Zero { aim, x, y } => device.rezero(Vector2 { x, y }, Some(aim)).await,
+                    Change::Zero { aim, x, y } => {
+                        device.zero(None, Vector2 { x, y }, Some(aim)).await
+                    }
                     Change::ResetZero => device.reset_zero().await,
                     Change::SaveZero => device.save_zero().await,
                 }

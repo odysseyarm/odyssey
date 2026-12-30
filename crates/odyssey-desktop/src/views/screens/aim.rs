@@ -8,21 +8,21 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use gpui::{Context, Task};
+use gpui::{Context, Entity, Task};
 use nalgebra::Vector2;
 use odyssey_common::ScreenId;
-use odyssey_hub_client::client::Client;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
+use odyssey_hub_server::HubService;
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
 use super::ScreensView;
+use crate::hub::Hub;
 use crate::runtime;
 
 /// How long a screen stays lit after the last point on it. Aiming along its edge doesn't flicker.
 const MAX_AGE: Duration = Duration::from_millis(500);
 const CHECK_INTERVAL: Duration = Duration::from_millis(100);
-const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
 /// The last screen a tracker aimed at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,48 +67,34 @@ fn publish(sights: &watch::Sender<Sights>, new: Sights) {
     });
 }
 
-async fn follow_events(
-    seen: &mut Seen,
-    sights: &watch::Sender<Sights>,
-) -> Result<(), eros::ErrorUnion> {
-    let client = Client::connect().await?;
-    let mut events = client.subscribe_events().await?;
+async fn follow(service: impl Future<Output = Option<HubService>>, sights: watch::Sender<Sights>) {
+    let Some(service) = service.await else {
+        return;
+    };
+    let mut events = service.subscribe_events();
+    let mut seen = Seen::default();
     let mut check = tokio::time::interval(CHECK_INTERVAL);
     loop {
         tokio::select! {
-            event = events.next() => {
-                let Some(event) = event else {
-                    return Ok(());
-                };
+            Some(event) = events.next() => {
                 if let Event::DeviceEvent(DeviceEvent(
                     device,
                     DeviceEventKind::TrackingEvent(tracking),
-                )) = event?
+                )) = event
                     && on_screen(tracking.aimpoint)
                 {
                     seen.0.insert(device.uuid, (tracking.screen_id, Instant::now()));
                 }
             }
-            _ = check.tick() => publish(sights, seen.at(Instant::now())),
+            _ = check.tick() => publish(&sights, seen.at(Instant::now())),
         }
-    }
-}
-
-async fn follow(sights: watch::Sender<Sights>) {
-    let mut seen = Seen::default();
-    loop {
-        if let Err(error) = follow_events(&mut seen, &sights).await {
-            tracing::warn!("Screens lost the tracking stream: {error}");
-        }
-        tokio::time::sleep(RECONNECT_DELAY).await;
-        publish(&sights, seen.at(Instant::now()));
     }
 }
 
 /// Keeps the page's sights current until the task is dropped with the page.
-pub(super) fn follow_aim(cx: &mut Context<ScreensView>) -> Task<()> {
+pub(super) fn follow_aim(hub: &Entity<Hub>, cx: &mut Context<ScreensView>) -> Task<()> {
     let (sender, mut sights) = watch::channel(Sights::new());
-    let stream = AbortOnDropHandle::new(runtime::spawn(follow(sender)));
+    let stream = AbortOnDropHandle::new(runtime::spawn(follow(hub.read(cx).started(), sender)));
     cx.spawn(async move |this, cx| {
         let _stream = stream;
         while sights.changed().await.is_ok() {

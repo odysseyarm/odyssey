@@ -5,8 +5,8 @@ use gpui::{
     Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window, div, px,
 };
-use odyssey_hub_client::client::{BondedTracker, DongleInfo, DonglePairing, DongleState};
 use odyssey_hub_common::device::{Device, DeviceGate, Transport};
+use odyssey_hub_common::dongle::{BondedTracker, DongleInfo, DonglePairing, DongleState};
 use odyssey_protocol::control::ble_address;
 
 use super::{NOT_CONNECTED, on_runtime};
@@ -231,17 +231,16 @@ impl PairingCard {
         let Some(device) = hub.devices.iter().find(|device| device.uuid == tracker) else {
             return;
         };
-        let Some(client) = hub.client() else {
+        let Some(service) = hub.service() else {
             self.progress = Progress::Failed(NOT_CONNECTED.into());
             return;
         };
         let name = device_name_in(device, &hub.devices);
-        let device = device.clone();
+        let device = service.device(tracker);
         self.progress = Progress::Pairing;
         cx.spawn(async move |this, cx| {
             let id = dongle.clone();
-            let outcome =
-                on_runtime(async move { client.device(device).pair_with_dongle(id).await }).await;
+            let outcome = on_runtime(async move { device.pair_with_dongle(&id).await }).await;
             let _ = this.update(cx, |this, cx| {
                 this.progress = match outcome {
                     Ok(DonglePairing::BondsFull) => Progress::Failed(BONDS_FULL.into()),

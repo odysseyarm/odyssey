@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use odyssey_hub_common::device::{Device, DeviceGate};
+use odyssey_hub_common::dongle::DongleState;
 use odyssey_usb::device::{MuxDevice, Session};
 use odyssey_usb::find::UsbDevice;
 use odyssey_usb::{Error, Refusal};
@@ -16,7 +17,7 @@ use super::{SCAN_INTERVAL, UsbDeviceManager, warn_if_slow};
 use crate::device_list::Finder;
 use crate::device_tasks::context::{DeviceAddress, DeviceTaskContext};
 use crate::device_tasks::hub_manager::unserved_dongle;
-use crate::device_tasks::messages::{DongleState, Message};
+use crate::device_tasks::messages::Message;
 
 /// How long a device has to stay closed to us before the user hears of it. The system may still be
 /// giving us access to one that was just plugged in, and a link of our own may still be closing.
@@ -142,13 +143,17 @@ where
         if refused.is_news(refusal) {
             warn!("{name} is listed without a connection: {refusal}");
             context
-                .send_message(unserved_dongle(
-                    serial.to_owned(),
-                    DongleState::Refused(refusal),
-                ))
+                .send_message(unserved_dongle(serial.to_owned(), refused_state(refusal)))
                 .await;
         }
         sleep(SCAN_INTERVAL).await;
+    }
+}
+
+fn refused_state(refusal: Refusal) -> DongleState {
+    match refusal {
+        Refusal::NoPermission => DongleState::NoUsbPermission,
+        Refusal::InUse => DongleState::UsbInUse,
     }
 }
 
@@ -311,7 +316,7 @@ mod tests {
         });
         assert_eq!(
             dongle_states(&mut messages, 2).await,
-            [DongleState::Refused(Refusal::InUse), DongleState::Ready]
+            [DongleState::UsbInUse, DongleState::Ready]
         );
     }
 
@@ -330,7 +335,7 @@ mod tests {
         ));
         assert_eq!(
             dongle_states(&mut messages, 1).await,
-            [DongleState::Refused(Refusal::NoPermission)]
+            [DongleState::NoUsbPermission]
         );
         sleep(SCAN_INTERVAL * 5).await;
         assert!(messages.is_empty());

@@ -1,5 +1,6 @@
 //! What a dongle is, and which units it has bonded.
 
+use odyssey_hub_common::dongle::{BondedTracker, DongleInfo, DongleState};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::v1::BondedDevice;
 use odyssey_usb::device::MuxDevice;
@@ -7,7 +8,6 @@ use tracing::info;
 
 use super::HubManager;
 use crate::device_tasks::context::DeviceAddress;
-use crate::device_tasks::messages::{BondedTracker, DongleInfo, DongleState};
 
 /// A dongle as it identifies itself.
 pub(super) struct DongleIdentity {

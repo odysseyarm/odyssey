@@ -4,15 +4,13 @@
 //! Writes parse every field first, and a save flashes the settings only after every register
 //! write succeeded.
 
-use odyssey_hub_client::client::{Client, DeviceClient};
 use odyssey_hub_common::device::Device;
-use odyssey_protocol::paj7025;
+use odyssey_hub_server::{HubDevice, HubService, ImpactSetting};
+use odyssey_protocol::{Port, paj7025};
 
 use super::field_issue::{FieldIssue, invalid_status};
-use super::general_config::{
-    GeneralValues, IMPACT_THRESHOLD_CONFIG, SUPPRESS_CONFIG, general_parse, write_general_config,
-};
-use super::op_status::{NoHub, OpStatus, rpc_failure};
+use super::general_config::{GeneralValues, general_parse, write_general_config};
+use super::op_status::{NoHub, OpStatus, hub_failure};
 use super::pag_state::{
     PagState, PagValues, pag_apply_to_device, pag_load_defaults, pag_load_from_device, pag_parse,
 };
@@ -20,7 +18,6 @@ use super::paj_state::{
     PajState, paj_apply_to_device, paj_load_defaults, paj_load_from_device, paj_parse,
 };
 use super::product_ids::SensorFamily;
-use super::registers::{NEAR_FIELD_PORT, WIDE_FIELD_PORT};
 
 /// Factory value the form is filled with for both general config fields.
 const DEFAULT_GENERAL_VALUE: &str = "25";
@@ -93,12 +90,12 @@ fn record_failure(
     error: &eros::ErrorUnion,
 ) {
     tracing::error!("{log_context}: {error:#}");
-    failure.get_or_insert(rpc_failure(action, error));
+    failure.get_or_insert(hub_failure(action, error));
 }
 
 fn write_failure(log_context: &str, action: &str, error: &eros::ErrorUnion) -> OpStatus {
     tracing::error!("{log_context}: {error:#}");
-    rpc_failure(action, error)
+    hub_failure(action, error)
 }
 
 /// The device settings a load read, as form text. Empty where the read failed.
@@ -117,7 +114,7 @@ enum SensorFields {
 
 /// A load that is ready to run off the UI thread.
 pub(super) struct LoadJob {
-    client: Option<Client>,
+    service: Option<HubService>,
     device: Device,
     sensors_only: bool,
     sensors: Option<SensorFamily>,
@@ -133,7 +130,7 @@ pub(super) struct LoadOutcome {
 
 /// A write that is ready to run off the UI thread.
 pub(super) struct WriteJob {
-    client: Option<Client>,
+    service: Option<HubService>,
     device: Device,
     general: GeneralValues,
     sensors: Option<SensorValues>,
@@ -175,8 +172,8 @@ impl SettingsForm {
         match sensors {
             None => {}
             Some(SensorFamily::Paj) => {
-                self.paj_near_field = paj_load_defaults(NEAR_FIELD_PORT);
-                self.paj_wide_field = paj_load_defaults(WIDE_FIELD_PORT);
+                self.paj_near_field = paj_load_defaults(Port::Nf);
+                self.paj_wide_field = paj_load_defaults(Port::Wf);
             }
             Some(SensorFamily::Pag) => self.pag = pag_load_defaults(),
         }
@@ -191,13 +188,13 @@ impl SettingsForm {
     pub(super) fn start_load(
         &mut self,
         target: &LoadTarget,
-        client: Option<Client>,
+        service: Option<HubService>,
         sensors_only: bool,
     ) -> LoadJob {
         self.loading = true;
         self.status = OpStatus::Busy("Reading current settings…".into());
         LoadJob {
-            client,
+            service,
             device: target.device.clone(),
             sensors_only,
             sensors: target.tunable_sensors(),
@@ -249,7 +246,7 @@ impl SettingsForm {
     pub(super) fn start_write(
         &mut self,
         target: &LoadTarget,
-        client: Option<Client>,
+        service: Option<HubService>,
         persist: bool,
     ) -> Option<WriteJob> {
         self.loading = true;
@@ -273,7 +270,7 @@ impl SettingsForm {
             });
         match snapshot {
             Ok((general, sensors)) => Some(WriteJob {
-                client,
+                service,
                 device: target.device.clone(),
                 general,
                 sensors,
@@ -296,15 +293,15 @@ impl SettingsForm {
 /// Reads every requested setting from the device.
 pub(super) async fn read_from_device(job: LoadJob) -> LoadOutcome {
     let mut failure = None;
-    let client = job.client.map(|client| client.device(job.device));
+    let device = job.service.map(|service| service.device(job.device.uuid));
     let general = if job.sensors_only {
         None
     } else {
-        Some(read_general(client.as_ref(), &mut failure).await)
+        Some(read_general(device.as_ref(), &mut failure).await)
     };
     let sensors = match job.sensors {
         None => None,
-        Some(family) => Some(match read_sensors(client.as_ref(), family).await {
+        Some(family) => Some(match read_sensors(device.as_ref(), family).await {
             Ok(fields) => Ok(fields),
             Err(error) => {
                 record_failure(
@@ -325,15 +322,12 @@ pub(super) async fn read_from_device(job: LoadJob) -> LoadOutcome {
     }
 }
 
-async fn read_general(
-    client: Option<&DeviceClient>,
-    failure: &mut Option<OpStatus>,
-) -> GeneralFields {
+async fn read_general(device: Option<&HubDevice>, failure: &mut Option<OpStatus>) -> GeneralFields {
     let mut fields = GeneralFields {
         impact_threshold: String::new(),
         suppress_ms: String::new(),
     };
-    let Some(client) = client else {
+    let Some(device) = device else {
         record_failure(
             failure,
             "reading impact threshold",
@@ -342,7 +336,7 @@ async fn read_general(
         );
         return fields;
     };
-    match client.read_config(IMPACT_THRESHOLD_CONFIG).await {
+    match device.impact_setting(ImpactSetting::Threshold).await {
         Ok(value) => fields.impact_threshold = value.to_string(),
         Err(error) => record_failure(
             failure,
@@ -351,7 +345,7 @@ async fn read_general(
             &error.into(),
         ),
     }
-    match client.read_config(SUPPRESS_CONFIG).await {
+    match device.impact_setting(ImpactSetting::SuppressMs).await {
         Ok(value) => fields.suppress_ms = value.to_string(),
         Err(error) => record_failure(
             failure,
@@ -364,14 +358,14 @@ async fn read_general(
 }
 
 async fn read_sensors(
-    client: Option<&DeviceClient>,
+    device: Option<&HubDevice>,
     sensors: SensorFamily,
 ) -> eros::Result<SensorFields> {
-    let client = client.ok_or(NoHub)?;
+    let device = device.ok_or(NoHub)?;
     match sensors {
         SensorFamily::Paj => {
-            let near_field = paj_load_from_device(client, NEAR_FIELD_PORT).await;
-            let wide_field = paj_load_from_device(client, WIDE_FIELD_PORT).await;
+            let near_field = paj_load_from_device(device, Port::Nf).await;
+            let wide_field = paj_load_from_device(device, Port::Wf).await;
             match (near_field, wide_field) {
                 (Ok(near_field), Ok(wide_field)) => Ok(SensorFields::Paj {
                     near_field: Box::new(near_field),
@@ -380,7 +374,7 @@ async fn read_sensors(
                 (Err(error), _) | (_, Err(error)) => Err(error),
             }
         }
-        SensorFamily::Pag => Ok(SensorFields::Pag(pag_load_from_device(client).await?)),
+        SensorFamily::Pag => Ok(SensorFields::Pag(pag_load_from_device(device).await?)),
     }
 }
 
@@ -392,14 +386,14 @@ pub(super) async fn write_to_device(job: WriteJob) -> OpStatus {
 
 async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
     let not_connected = |log_context, action| write_failure(log_context, action, &NoHub.into());
-    let client = job
-        .client
+    let device = job
+        .service
         .ok_or_else(|| not_connected("writing general config", "change the general settings"))?
-        .device(job.device);
+        .device(job.device.uuid);
     // The hub rejects group-controlled registers before any other PAG or general setting changes.
-    write_sensors(&client, job.sensors).await?;
+    write_sensors(&device, job.sensors).await?;
 
-    write_general_config(&client, job.general)
+    write_general_config(&device, job.general)
         .await
         .map_err(|error| {
             write_failure(
@@ -416,7 +410,7 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
             "Trying new settings. To go back to the saved settings, turn the tracker off and back on.".into(),
         ));
     }
-    client.flash_settings().await.map_err(|error| {
+    device.flash_settings().await.map_err(|error| {
         write_failure(
             "flashing settings",
             "save the tracker settings",
@@ -426,10 +420,7 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
     Ok(OpStatus::Done("Tracker settings saved".into()))
 }
 
-async fn write_sensors(
-    client: &DeviceClient,
-    sensors: Option<SensorValues>,
-) -> Result<(), OpStatus> {
+async fn write_sensors(device: &HubDevice, sensors: Option<SensorValues>) -> Result<(), OpStatus> {
     let sensor_failure = |error: eros::ErrorUnion| {
         write_failure(
             "writing sensor settings",
@@ -443,14 +434,14 @@ async fn write_sensors(
             near_field,
             wide_field,
         }) => {
-            for (port, values) in [(NEAR_FIELD_PORT, near_field), (WIDE_FIELD_PORT, wide_field)] {
-                paj_apply_to_device(client, port, &values)
+            for (port, values) in [(Port::Nf, near_field), (Port::Wf, wide_field)] {
+                paj_apply_to_device(device, port, &values)
                     .await
                     .map_err(sensor_failure)?;
             }
         }
         Some(SensorValues::Pag(values)) => {
-            pag_apply_to_device(client, &values)
+            pag_apply_to_device(device, &values)
                 .await
                 .map_err(sensor_failure)?;
         }
@@ -466,8 +457,8 @@ mod tests {
 
     #[test]
     fn invalid_wide_field_rejects_the_complete_sensor_snapshot() {
-        let near_field = paj_load_defaults(NEAR_FIELD_PORT);
-        let mut wide_field = paj_load_defaults(WIDE_FIELD_PORT);
+        let near_field = paj_load_defaults(Port::Nf);
+        let mut wide_field = paj_load_defaults(Port::Wf);
         wide_field.exposure_time = "65536".into();
         let found = issues(SensorValues::parse(
             Some(SensorFamily::Paj),

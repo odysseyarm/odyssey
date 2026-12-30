@@ -218,24 +218,15 @@ namespace OdysseyArm.HubClient
 
         /// <summary>
         /// Zeroes against target and returns how it ended. translation is where the sight line
-        /// starts relative to the tracker, in meters.
+        /// starts relative to the tracker, in meters; null keeps the device's sight offset.
+        /// trackingEvent is the aim to use; null means the device's current tracking. Odyssey
+        /// Desktop 0.7.5 and older can't keep the sight offset. With them, a null translation
+        /// throws ClientException.RpcFailure with the reason DesktopTooOld.
         /// </summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
-        public Task<uniffi.ZeroOutcome> Zero(uniffi.Device device, uniffi.Vector3f32 translation, uniffi.Vector2f32 target)
+        public Task<uniffi.ZeroOutcome> Zero(uniffi.Device device, uniffi.Vector3f32? translation, uniffi.Vector2f32 target, uniffi.TrackingEvent? trackingEvent = null)
         {
-            return _inner.Zero(device, translation, target);
-        }
-
-        /// <summary>
-        /// Zeroes against target, keeping the device's sight offset, and returns how it ended.
-        /// trackingEvent is the aim to use; null means the device's current tracking. A hub without this call, such as
-        /// Odyssey Desktop 0.7.5 or earlier, throws ClientException.RpcFailure with status code
-        /// 12 (UNIMPLEMENTED), and Zero is the fallback.
-        /// </summary>
-        /// <since>UniFFI SDK 0.4.2.</since>
-        public Task<uniffi.ZeroOutcome> Rezero(uniffi.Device device, uniffi.Vector2f32 target, uniffi.TrackingEvent? trackingEvent = null)
-        {
-            return _inner.Rezero(device, target, trackingEvent);
+            return _inner.Zero(device, translation, target, trackingEvent);
         }
 
         /// <summary>

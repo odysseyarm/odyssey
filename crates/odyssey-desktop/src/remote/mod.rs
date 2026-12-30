@@ -315,7 +315,7 @@ fn state(cx: &App) -> Setup {
     Setup {
         displays,
         trackers,
-        connected: hub.client.is_some(),
+        connected: hub.service.is_some(),
         busy: busy(cx),
         calibrated: selection
             .selected_display()

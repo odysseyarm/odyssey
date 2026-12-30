@@ -4,17 +4,19 @@
 use std::sync::Arc;
 
 use nalgebra::{Point2, Translation3};
+use odyssey_hub_common::bond::{Bond, SystemPairingResult};
 use odyssey_hub_common::device::Device;
+use odyssey_hub_common::dongle::{DongleInfo, DonglePairing};
 use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_hub_common::screens::TrackerScreens;
 use odyssey_hub_common::zero::ZeroOutcome;
-use odyssey_hub_server_interface::DonglePairing;
 use odyssey_protocol::Port;
 use odyssey_protocol::v1::PairingError;
-use odyssey_usb::Refusal;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::image_stream::{ImageError, ImageFrames};
 use crate::device_list::Finder;
 
 /// Answer channel of a request: the value, or why it failed.
@@ -23,7 +25,7 @@ pub(crate) type Reply<T> = oneshot::Sender<Result<T, TaskError>>;
 /// Why a task didn't do what it was asked. The text goes to people, and clients tell the variants
 /// apart, except for [`Self::Other`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum TaskError {
+pub enum TaskError {
     /// The unit has no link that carries the request.
     #[error("{0}")]
     NotConnected(String),
@@ -68,36 +70,6 @@ impl From<odyssey_usb::Error> for TaskError {
 /// passing failure from one that retrying cannot fix.
 pub(crate) type AccessoryReply<T> = oneshot::Sender<odyssey_usb::Result<T>>;
 
-/// Lease renewals from the image RPC's request stream.
-pub(crate) struct ImageRenewals(pub(crate) futures::stream::BoxStream<'static, ()>);
-
-impl std::fmt::Debug for ImageRenewals {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ImageRenewals")
-    }
-}
-
-/// One stored BLE bond of a unit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BondInfo {
-    /// Identity address of the bonded host, little-endian as on air.
-    pub bd_addr: [u8; 6],
-    /// That host holds the unit's BLE link right now.
-    pub connected: bool,
-    /// The bonded host is this computer's Bluetooth adapter.
-    pub this_computer: bool,
-}
-
-/// How a system Bluetooth pairing ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SystemPairingOutcome {
-    Paired,
-    /// Every bond slot of the unit is in use.
-    BondsFull,
-    Timeout,
-    Cancelled,
-}
-
 /// Why a pairing made no bond, as text for the user.
 pub(super) fn pairing_failure(error: PairingError) -> &'static str {
     match error {
@@ -112,16 +84,24 @@ pub(super) fn pairing_failure(error: PairingError) -> &'static str {
     }
 }
 
+/// A setting for when a tracker reports a shot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImpactSetting {
+    /// How hard the hit has to be.
+    Threshold,
+    /// How many milliseconds have to pass after a shot.
+    SuppressMs,
+}
+
 /// Commands for one device's handler task.
 #[derive(Debug)]
 pub(crate) enum DeviceTaskMessage {
     ResetZero(Reply<ZeroOutcome>),
     /// Capture on the unit's USB events endpoint, under its handler's ownership.
-    /// Each `renewals` item extends the device lease. Its end stops capture.
+    /// Dropping the frames stops it.
     StartImages {
         config: odyssey_protocol::image::ImageStreamConfig,
-        renewals: ImageRenewals,
-        reply: Reply<Result<super::image_stream::ImageResponseStream, tonic::Status>>,
+        reply: Reply<Result<ImageFrames, ImageError>>,
     },
     Reboot {
         reply: Reply<()>,
@@ -131,9 +111,7 @@ pub(crate) enum DeviceTaskMessage {
     GetAutoExposure {
         reply: Reply<bool>,
     },
-    SubscribeTrackerScreens(
-        Reply<watch::Receiver<odyssey_hub_server_interface::TrackerScreensReply>>,
-    ),
+    SubscribeTrackerScreens(Reply<watch::Receiver<TrackerScreens>>),
     /// Brings the tracker in line with its group. Its screens have to be checked again.
     FollowScreenGroup {
         reply: Reply<()>,
@@ -191,31 +169,17 @@ pub(crate) enum DeviceTaskMessage {
         data: u8,
         reply: Reply<()>,
     },
-    /// Read a config value (impact threshold, suppress ms).
     ReadConfig {
-        /// 0 is the impact threshold, 1 the time without shots after one.
-        kind: u8,
+        setting: ImpactSetting,
         reply: Reply<u8>,
     },
-    /// Write a device config value.
     WriteConfig {
-        /// As in [`Self::ReadConfig`].
-        kind: u8,
+        setting: ImpactSetting,
         value: u8,
         reply: Reply<()>,
     },
     /// Persist the current settings to the device's flash.
     FlashSettings {
-        reply: Reply<()>,
-    },
-    /// Enter BLE pairing mode. The reply comes once pairing mode is entered. The
-    /// pairing outcome arrives later as a `PairingResult` event.
-    StartPairing {
-        timeout_ms: u32,
-        reply: Reply<()>,
-    },
-    /// Cancel an in-progress pairing operation.
-    CancelPairing {
         reply: Reply<()>,
     },
     /// The unit's USB cable, for the dongle to pair with it.
@@ -234,7 +198,7 @@ pub(crate) enum DeviceTaskMessage {
     /// List the unit's stored BLE bonds. Needs a USB control link and a unit that lists
     /// `BOND_MANAGEMENT`.
     ListBonds {
-        reply: Reply<Vec<BondInfo>>,
+        reply: Reply<Vec<Bond>>,
     },
     /// Remove one stored BLE bond by identity address. Same requirements as `ListBonds`.
     RemoveBond {
@@ -245,7 +209,7 @@ pub(crate) enum DeviceTaskMessage {
     /// with it. The reply comes once the pairing is settled.
     PairSystemBluetooth {
         timeout_ms: u32,
-        reply: Reply<SystemPairingOutcome>,
+        reply: Reply<SystemPairingResult>,
     },
     /// Clear every bond of the tracker. A dongle's are cleared with
     /// [`DongleTaskMessage::ClearBonds`].
@@ -319,8 +283,6 @@ impl DeviceTaskMessage {
             | Self::Zero { .. }
             | Self::ClearZero(_)
             | Self::UndoZeroChange(_)
-            | Self::StartPairing { .. }
-            | Self::CancelPairing { .. }
             | Self::PairingLink { .. }
             | Self::SetNetCoreVersion(_)
             | Self::SetBootloaderVersion(_)
@@ -353,13 +315,6 @@ impl DeviceTaskMessage {
 
 /// Commands for a dongle's hub manager task.
 pub(crate) enum DongleTaskMessage {
-    StartPairing {
-        timeout_ms: u32,
-        reply: Reply<()>,
-    },
-    CancelPairing {
-        reply: Reply<()>,
-    },
     /// Pairs the dongle with a unit that is plugged in, too.
     PairTracker {
         tracker: VmDevice,
@@ -387,46 +342,6 @@ pub(crate) enum DongleTaskMessage {
     SubscribeAccessoryEvents {
         reply: AccessoryReply<tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>>,
     },
-}
-
-/// Whether the hub can talk to a dongle.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum DongleState {
-    #[default]
-    Ready,
-    /// The firmware predates postcard format generation 1. It is updated through its
-    /// bootloader; nothing is sent to it.
-    UpdateRequired,
-    /// The firmware's minimum supported wire-protocol version exceeds this Desktop build's
-    /// maximum supported wire-protocol version; nothing is sent to it.
-    DesktopUpdateRequired,
-    /// The system doesn't let the hub open it.
-    Refused(Refusal),
-}
-
-/// A tracker that a dongle is paired with.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct BondedTracker {
-    /// Its BLE address.
-    pub address: [u8; 6],
-    /// Empty if it has no name, or nobody knows it.
-    pub name: String,
-}
-
-/// A dongle as the dongle list shows it.
-#[derive(Clone, Debug)]
-pub(crate) struct DongleInfo {
-    /// USB serial number.
-    pub id: String,
-    /// Newest protocol version the dongle speaks.
-    pub protocol_version: [u16; 3],
-    pub firmware_version: [u32; 3],
-    /// Full identity from `Hello`; [`FirmwareVersion::default`] when unreadable.
-    pub firmware_identity: FirmwareVersion,
-    /// BLE addresses of the connected ATS units.
-    pub connected_devices: Vec<[u8; 6]>,
-    pub bonded_trackers: Vec<BondedTracker>,
-    pub state: DongleState,
 }
 
 /// Messages emitted by `device_tasks` to the rest of the system.

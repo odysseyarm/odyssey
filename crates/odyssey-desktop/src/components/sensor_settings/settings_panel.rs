@@ -13,15 +13,15 @@ use gpui::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, WeakEntity, Window, div, px,
 };
-use odyssey_hub_client::client::Client;
 use odyssey_hub_common::config::ExposureMode;
 use odyssey_hub_common::device::Device;
+use odyssey_hub_server::HubService;
 
 use super::exposure_sliders::ExposureSliders;
 use super::field_issue::{FieldIssue, visible_issue};
 use super::general_config::{IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD};
 use super::number_field::{bind_text, number_row, push_text};
-use super::op_status::{NoHub, OpStatus, rpc_failure, status_line};
+use super::op_status::{NoHub, OpStatus, hub_failure, status_line};
 use super::pag_sensor_panel::PagPanel;
 use super::paj_sensor_panel::PajPanel;
 use super::product_ids::SensorFamily;
@@ -376,8 +376,8 @@ impl SensorSettings {
         }
     }
 
-    fn hub_client(cx: &Context<Self>) -> Option<Client> {
-        cx.global::<HubHandle>().0.read(cx).client()
+    fn hub_service(cx: &Context<Self>) -> Option<HubService> {
+        cx.global::<HubHandle>().0.read(cx).service()
     }
 
     /// Saving and trying come after the fields they send.
@@ -605,14 +605,14 @@ async fn run_operation(
                     {
                         return None;
                     }
-                    Some((SensorSettings::hub_client(cx)?, this.target.device.clone()))
+                    Some((SensorSettings::hub_service(cx)?, this.target.device.clone()))
                 })
                 .ok()?;
-            let Some((client, device)) = connected else {
+            let Some((service, device)) = connected else {
                 return Some(());
             };
             let source =
-                runtime::spawn(async move { exposure_source(&client, device).await }).await;
+                runtime::spawn(async move { exposure_source(&service, device).await }).await;
             this.update_in(cx, |this, window, cx| {
                 this.source = match source {
                     Ok(Ok(source)) => Some(source),
@@ -645,7 +645,7 @@ async fn run_operation(
                     this.form.loading = true;
                     this.exposure_status = OpStatus::Busy("Changing the exposure…".into());
                     cx.notify();
-                    Some(SensorSettings::hub_client(cx)?.device(this.target.device.clone()))
+                    Some(SensorSettings::hub_service(cx)?.device(this.target.device.uuid))
                 })
                 .ok()?;
             let changed = match device {
@@ -668,7 +668,7 @@ async fn run_operation(
                     }
                     Err(error) => {
                         tracing::warn!("Could not change where the exposure comes from: {error}");
-                        rpc_failure("change where the exposure comes from", &error)
+                        hub_failure("change where the exposure comes from", &error)
                     }
                 };
                 this.send(SettingsOperation::ReadSource);
@@ -684,22 +684,22 @@ async fn run_operation(
                     this.form.loading = true;
                     this.exposure_status = OpStatus::Busy("Saving the exposure…".into());
                     cx.notify();
-                    let client = SensorSettings::hub_client(cx);
-                    Some((client, this.target.device.clone(), source, chosen))
+                    let service = SensorSettings::hub_service(cx);
+                    Some((service, this.target.device.clone(), source, chosen))
                 })
                 .ok()?;
-            let Some((client, device, source, chosen)) = job else {
+            let Some((service, device, source, chosen)) = job else {
                 return Some(());
             };
-            let saved = match client {
-                Some(client) => runtime::spawn(async move {
+            let saved = match service {
+                Some(service) => runtime::spawn(async move {
                     match source.shared_with() {
-                        Some(group) => client
+                        Some(group) => service
                             .set_group_exposure(group.id, chosen.into())
                             .await
                             .map_err(|error| error.to_string()),
                         None => source
-                            .save_own(&client.device(device), chosen)
+                            .save_own(&service.device(device.uuid), chosen)
                             .await
                             .map_err(|error| error.to_string()),
                     }
@@ -739,9 +739,9 @@ async fn run_operation(
             let sensors_only = matches!(operation, SettingsOperation::LoadSensors);
             let job = this
                 .update_in(cx, |this, _, cx| {
-                    let client = SensorSettings::hub_client(cx);
+                    let service = SensorSettings::hub_service(cx);
                     let target = this.target.clone();
-                    let job = this.form.start_load(&target, client, sensors_only);
+                    let job = this.form.start_load(&target, service, sensors_only);
                     cx.notify();
                     job
                 })
@@ -757,7 +757,7 @@ async fn run_operation(
                     Err(error) => {
                         tracing::error!("reading settings task failed: {error}");
                         this.form
-                            .finish_write(rpc_failure("read the settings", &error.into()));
+                            .finish_write(hub_failure("read the settings", &error.into()));
                     }
                 }
                 cx.notify();
@@ -767,9 +767,9 @@ async fn run_operation(
         SettingsOperation::Write(persist) => {
             let job = this
                 .update_in(cx, |this, _, cx| {
-                    let client = SensorSettings::hub_client(cx);
+                    let service = SensorSettings::hub_service(cx);
                     let target = this.target.clone();
-                    let job = this.form.start_write(&target, client, persist);
+                    let job = this.form.start_write(&target, service, persist);
                     cx.notify();
                     job
                 })
@@ -781,7 +781,7 @@ async fn run_operation(
                 .await
                 .unwrap_or_else(|error| {
                     tracing::error!("writing settings task failed: {error}");
-                    rpc_failure("change the settings", &error.into())
+                    hub_failure("change the settings", &error.into())
                 });
             this.update_in(cx, |this, _, cx| {
                 this.form.finish_write(status);

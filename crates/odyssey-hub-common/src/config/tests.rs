@@ -84,10 +84,10 @@ fn a_damaged_file_is_told_apart_from_one_without_access() {
 #[test]
 fn what_is_wrong_with_a_file_fits_on_one_line() {
     assert_eq!(
-        parse_ui_state("{ tray_notice_seen: true,\n  7 }").unwrap_err(),
+        parse_ui_state("{ prefer_camera_size: true,\n  7 }").unwrap_err(),
         "Line 2, column 3: expected identifier or string"
     );
-    let wrong_type = parse_ui_state("{ tray_notice_seen: 'yes' }").unwrap_err();
+    let wrong_type = parse_ui_state("{ prefer_camera_size: 'yes' }").unwrap_err();
     assert!(wrong_type.contains("expected a boolean"), "{wrong_type}");
     assert_eq!(wrong_type.lines().count(), 1);
 }
@@ -96,7 +96,7 @@ fn what_is_wrong_with_a_file_fits_on_one_line() {
 fn a_damaged_file_is_kept_and_settings_can_be_saved_again() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("ui_state.json");
-    let seen = |state: &mut UiState| state.tray_notice_seen = true;
+    let seen = |state: &mut UiState| state.prefer_camera_size = true;
     for (damaged, name) in [
         ("{ first", "ui_state.damaged-1.json"),
         ("{ second", "ui_state.damaged-2.json"),
@@ -117,13 +117,13 @@ fn a_damaged_file_is_kept_and_settings_can_be_saved_again() {
 fn choices_of_a_newer_version_survive_an_older_one() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("ui_state.json");
-    let newer = r#"{"tray_notice_seen":false,"new_choice":{"on":true,"count":-3,"scale":0.5,"names":["a",null]}}"#;
+    let newer = r#"{"prefer_camera_size":false,"new_choice":{"on":true,"count":-3,"scale":0.5,"names":["a",null]}}"#;
     std::fs::write(&path, newer).unwrap();
-    update_ui_state_at(&path, |state| state.tray_notice_seen = true).unwrap();
+    update_ui_state_at(&path, |state| state.prefer_camera_size = true).unwrap();
     let read = |contents: &str| serde_json::from_str::<serde_json::Value>(contents).unwrap();
     let saved = read(&std::fs::read_to_string(&path).unwrap());
     assert_eq!(saved["new_choice"], read(newer)["new_choice"]);
-    assert_eq!(saved["tray_notice_seen"], true);
+    assert_eq!(saved["prefer_camera_size"], true);
 }
 
 /// The hub goes on with the accessories it saved without reading them again.
@@ -220,7 +220,6 @@ fn ui_state_round_trips_through_disk() {
         }],
         prefer_camera_size: true,
         reduce_motion: Some(true),
-        tray_notice_seen: true,
         game_screens: BTreeMap::from([("game".into(), ScreenId::new(3))]),
         firmware_updates: vec![FirmwareUpdateRecord {
             uuid: [7; 6],
@@ -271,7 +270,7 @@ fn ui_state_moves_power_groups_to_named_groups_once() {
         r#"{"screen_groups":[{"uuid":[7,7,7,7,7,7],"active":"high","low":null,"high":{"exposure_us":200,"gain":4},"exposure":"auto"}]}"#,
     )
     .unwrap();
-    let state = update_ui_state_at(&path, |state| state.tray_notice_seen = true).unwrap();
+    let state = update_ui_state_at(&path, |state| state.prefer_camera_size = true).unwrap();
     let tracker = state.screen_groups.tracker([7; 6]).unwrap();
     assert_eq!(tracker.exposure, ExposureMode::Auto);
     let group = state.screen_groups.start();
@@ -340,7 +339,7 @@ fn ui_state_edits_preserve_other_fields_and_refuse_corrupt_files() {
 fn an_edit_that_panics_changes_nothing_and_later_ones_are_saved() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("ui_state.json");
-    let before = update_ui_state_at(&path, |state| state.tray_notice_seen = true).unwrap();
+    let before = update_ui_state_at(&path, |state| state.prefer_camera_size = true).unwrap();
     std::thread::scope(|scope| {
         let edit = scope.spawn(|| update_ui_state_at(&path, |_| panic!("a broken edit")));
         edit.join().unwrap_err();

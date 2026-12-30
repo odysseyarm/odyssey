@@ -37,6 +37,7 @@ use tokio_stream::wrappers::{ReceiverStream, WatchStream};
 use tracing::{Instrument as _, debug, info, warn};
 
 use super::context::DeviceTaskContext;
+use super::image_stream::ImageError;
 use super::messages::{DeviceTaskMessage, ImageConflict, Message, TaskError};
 use super::sensor_streams::{SensorStreams, StreamRestartTimers};
 use super::tracking::{DeviceTracker, SolvedCalibration};
@@ -230,7 +231,7 @@ impl DeviceHandler {
             }
         }
 
-        self.stop_image_session(Some(tonic::Status::unavailable("device disconnected")))
+        self.stop_image_session(Some(ImageError::Disconnected))
             .await;
 
         self.context
@@ -255,10 +256,7 @@ impl DeviceHandler {
         // streams, changes transport or replaces an endpoint.
         let conflict = message.image_conflict();
         if conflict != ImageConflict::None && self.image_session.is_some() {
-            self.stop_image_session(Some(tonic::Status::aborted(
-                "image session ended for device control or transport change",
-            )))
-            .await;
+            self.stop_image_session(Some(ImageError::Interrupted)).await;
         }
         if conflict == ImageConflict::NeedsSettings && self.image_reboot_required {
             message.refuse_settings("Legacy image mode requires reboot/power-cycle and reconnect before sensor settings can be accessed.");
@@ -279,12 +277,8 @@ impl DeviceHandler {
                     return ControlFlow::Break(());
                 }
             }
-            DeviceTaskMessage::StartImages {
-                config,
-                renewals: super::ImageRenewals(renewals),
-                reply,
-            } => {
-                let result = self.start_image_session(config, renewals).await;
+            DeviceTaskMessage::StartImages { config, reply } => {
+                let result = self.start_image_session(config).await;
                 let _ = reply.send(Ok(result));
             }
             DeviceTaskMessage::RemoveCable => {
@@ -370,17 +364,17 @@ impl DeviceHandler {
                 self.on_write_register(port, bank, address, data, reply)
                     .await;
             }
-            DeviceTaskMessage::ReadConfig { kind, reply } => {
-                self.on_read_config(kind, reply).await;
+            DeviceTaskMessage::ReadConfig { setting, reply } => {
+                self.on_read_config(setting, reply).await;
             }
-            DeviceTaskMessage::WriteConfig { kind, value, reply } => {
-                self.on_write_config(kind, value, reply).await;
+            DeviceTaskMessage::WriteConfig {
+                setting,
+                value,
+                reply,
+            } => {
+                self.on_write_config(setting, value, reply).await;
             }
             DeviceTaskMessage::FlashSettings { reply } => self.on_flash_settings(reply).await,
-            DeviceTaskMessage::StartPairing { timeout_ms, reply } => {
-                self.on_start_pairing(timeout_ms, reply).await;
-            }
-            DeviceTaskMessage::CancelPairing { reply } => self.on_cancel_pairing(reply).await,
             DeviceTaskMessage::PairingLink { reply } => {
                 let _ = reply.send(self.pairing_link());
             }

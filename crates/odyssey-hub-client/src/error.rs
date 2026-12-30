@@ -67,6 +67,16 @@ impl RpcError {
             .filter(|problem| !matches!(problem, AccessoryProblem::Other(_)))
     }
 
+    /// The answer to a request to zero without a sight offset, which an older hub calls invalid.
+    /// Nothing else about such a request can be.
+    pub(crate) fn without_sight_offset(status: tonic::Status) -> Self {
+        Self(if status.code() == tonic::Code::InvalidArgument {
+            tonic::Status::unimplemented("Odyssey Desktop is too old to keep the sight offset")
+        } else {
+            status
+        })
+    }
+
     /// Consumes the error, returning its gRPC status.
     ///
     /// Since: Odyssey Desktop 0.6.3.
@@ -177,6 +187,14 @@ mod tests {
         assert_eq!(reason(missing), Some(FailureReason::HubTooOld));
         let broken = tonic::Status::from_error("the connection broke".into());
         assert_eq!(reason(broken), Some(FailureReason::HubNotRunning));
+        assert_eq!(reason(tonic::Status::internal("the flash is full")), None);
+    }
+
+    #[test]
+    fn a_hub_that_needs_a_sight_offset_is_too_old_to_keep_it() {
+        let reason = |status| ClientError::from(RpcError::without_sight_offset(status)).reason();
+        let refused = tonic::Status::invalid_argument("missing translation");
+        assert_eq!(reason(refused), Some(FailureReason::HubTooOld));
         assert_eq!(reason(tonic::Status::internal("the flash is full")), None);
     }
 

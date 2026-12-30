@@ -3,14 +3,15 @@
 
 use futures::StreamExt as _;
 use gpui::Div;
-use odyssey_hub_client::client::{Client, DeviceClient};
 use odyssey_hub_common::config::{ExposureMode, ScreenExposurePreset, ScreenGroupId};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::screens::{ScreenGroupInfo, ScreensInUse, TrackerScreens};
+use odyssey_hub_server::{HubDevice, HubService};
+use odyssey_protocol::Port;
 use odyssey_protocol::defaults::pag7665;
 use odyssey_protocol::pag7665::{EXPOSURE_REGISTER, Exposure, GAIN_REGISTER, Gain};
 
-use super::registers::{NEAR_FIELD_PORT, Register, Registers};
+use super::registers::{Register, Registers};
 use crate::components::ui;
 use crate::theme::Palette;
 
@@ -52,16 +53,16 @@ impl From<ExposureGain> for ScreenExposurePreset {
     }
 }
 
-pub(crate) async fn read_live_exposure(client: &DeviceClient) -> eros::Result<ExposureGain> {
-    let registers = Registers::new(client, NEAR_FIELD_PORT);
+pub(crate) async fn read_live_exposure(device: &HubDevice) -> eros::Result<ExposureGain> {
+    let registers = Registers::new(device, Port::Nf);
     let exposure = Exposure::from_register(registers.read(EXPOSURE).await?);
     let gain = registers.read(GAIN).await?;
     let gain = Gain::new(gain).ok_or_else(|| eros::error!("Invalid camera gain: {gain}"))?;
     Ok(ExposureGain { exposure, gain })
 }
 
-async fn write_tracker_exposure(client: &DeviceClient, values: ExposureGain) -> eros::Result<()> {
-    let registers = Registers::new(client, NEAR_FIELD_PORT);
+async fn write_tracker_exposure(device: &HubDevice, values: ExposureGain) -> eros::Result<()> {
+    let registers = Registers::new(device, Port::Nf);
     registers
         .write(EXPOSURE, values.exposure.register())
         .await?;
@@ -148,7 +149,7 @@ impl ExposureSource {
     /// Saves the tracker's own exposure and gain, and has it use them.
     pub(super) async fn save_own(
         &self,
-        device: &DeviceClient,
+        device: &HubDevice,
         values: ExposureGain,
     ) -> eros::Result<()> {
         if self.from_groups {
@@ -163,10 +164,10 @@ impl ExposureSource {
 }
 
 /// The group with this id. The list can be a moment behind the tracker.
-async fn listed_group(client: &Client, id: ScreenGroupId) -> eros::Result<ScreenGroupInfo> {
-    let mut lists = client.subscribe_screen_group_list().await?;
+async fn listed_group(service: &HubService, id: ScreenGroupId) -> eros::Result<ScreenGroupInfo> {
+    let mut lists = service.subscribe_screen_group_list();
     while let Some(list) = lists.next().await {
-        let mut groups = list?.groups.into_iter();
+        let mut groups = list.groups.into_iter();
         if let Some(group) = groups.find(|group| group.id == id) {
             return Ok(group);
         }
@@ -175,20 +176,20 @@ async fn listed_group(client: &Client, id: ScreenGroupId) -> eros::Result<Screen
 }
 
 pub(super) async fn exposure_source(
-    client: &Client,
+    service: &HubService,
     device: Device,
 ) -> eros::Result<ExposureSource> {
-    let tracker = client.device(device);
+    let tracker = service.device(device.uuid);
     let live = read_live_exposure(&tracker).await?;
     let auto = tracker.auto_exposure().await.ok();
     let mut updates = tracker.subscribe_tracker_screens().await?;
     let reply = tokio::time::timeout(GROUPS_TIMEOUT, updates.next())
         .await?
-        .ok_or_else(|| eros::error!("The hub sent no screens for the tracker"))??;
+        .ok_or_else(|| eros::error!("The hub sent no screens for the tracker"))?;
     let mode = exposure_mode(&reply, auto);
     let group = match reply.uses {
         Some(ScreensInUse::Group(id)) => {
-            Some(tokio::time::timeout(GROUPS_TIMEOUT, listed_group(client, id)).await??)
+            Some(tokio::time::timeout(GROUPS_TIMEOUT, listed_group(service, id)).await??)
         }
         Some(ScreensInUse::Chosen(chosen)) => Some(chosen),
         None => None,

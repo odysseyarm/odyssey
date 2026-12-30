@@ -1,9 +1,9 @@
 //! The form that sets the exposure and gain that trackers on a screen share.
 
 use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, Task, Window, div};
-use odyssey_hub_client::client::DeviceClient;
 use odyssey_hub_common::config::ScreenGroupId;
 use odyssey_hub_common::device::Device;
+use odyssey_hub_server::HubDevice;
 
 use super::ScreensView;
 use crate::components::sensor_settings::{ExposureGain, read_live_exposure};
@@ -30,11 +30,11 @@ impl ScreensView {
             .cloned()
     }
 
-    fn tracker_client(&self, cx: &Context<Self>) -> Option<DeviceClient> {
+    fn connected_tracker(&self, cx: &Context<Self>) -> Option<HubDevice> {
         let device = self
             .selected_tracker(cx)
             .filter(|device| device.events_connected)?;
-        Some(self.hub.read(cx).client()?.device(device))
+        Some(self.hub.read(cx).service()?.device(device.uuid))
     }
 
     /// A group without an exposure starts from what the tracker chosen on Home uses.
@@ -63,13 +63,13 @@ impl ScreensView {
 
     /// Moves the sliders to what the camera uses right now, such as what auto exposure settled on.
     fn use_current_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(client) = self.tracker_client(cx) else {
+        let Some(tracker) = self.connected_tracker(cx) else {
             return;
         };
         self.current.busy = true;
         self.clear_exposure_error(cx);
         cx.notify();
-        let read = runtime::spawn(async move { read_live_exposure(&client).await });
+        let read = runtime::spawn(async move { read_live_exposure(&tracker).await });
         self.current.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -146,7 +146,7 @@ impl ScreensView {
                     )
                     .child(
                         small("exposure-current", "Use current values", ButtonKind::Ghost)
-                            .disabled(busy || self.tracker_client(cx).is_none())
+                            .disabled(busy || self.connected_tracker(cx).is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.use_current_values(window, cx);
                             })),

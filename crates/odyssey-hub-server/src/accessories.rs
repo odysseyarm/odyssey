@@ -44,6 +44,7 @@ use odyssey_hub_common::accessory::{
     AccessoryRadioInfo, AccessoryType, DiscoveredAccessory, MarkerUpdateStep,
 };
 use odyssey_hub_common::device::DfuMode;
+use odyssey_hub_common::dongle::DongleState;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, ImpactEvent};
 use odyssey_protocol::{accessory as wire, marker_control};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -57,7 +58,6 @@ use uuid::Uuid;
 use self::plan::{Address, Plan, Start, Step, Work, empty_radio};
 use self::transport::{Link, LinkPurpose, RadioBackend};
 use crate::device_list::DeviceList;
-use crate::device_tasks::DongleState;
 use crate::dongle_list::DongleList;
 use crate::log_spans;
 
@@ -95,6 +95,7 @@ impl MarkerDemand {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct MarkerDemandGuard(watch::Sender<MarkerDemandCounts>, Option<ScreenId>);
 
 impl Drop for MarkerDemandGuard {
@@ -538,9 +539,9 @@ impl AccessoryManager {
                     let problem = match dongle.state {
                         DongleState::Ready => None,
                         DongleState::UpdateRequired => Some(AccessoryProblem::DongleOutdated),
-                        DongleState::DesktopUpdateRequired | DongleState::Refused(_) => {
-                            Some(AccessoryProblem::DongleUnusable)
-                        }
+                        DongleState::DesktopUpdateRequired
+                        | DongleState::NoUsbPermission
+                        | DongleState::UsbInUse => Some(AccessoryProblem::DongleUnusable),
                     };
                     (dongle.id, problem)
                 });

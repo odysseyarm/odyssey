@@ -7,7 +7,9 @@ use odyssey_hub_common::config::{
     Arrangement, CalibratedScreens, ConfigError, ScreenGroup, ScreenGroupChange, ScreenGroupError,
     ScreenGroupId, ScreenGroups, TrackerGroups, ui_state_update_async,
 };
-use odyssey_hub_server_interface as wire;
+use odyssey_hub_common::screens::{
+    CalibratedScreen, LookAlike as ShownLookAlike, MarkerMove, ScreenGroupInfo, ScreenGroupList,
+};
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -205,58 +207,49 @@ pub(crate) fn usable_group(
         .or_else(|| usable.next())
 }
 
-pub(crate) fn wire_group(group: &ScreenGroup) -> wire::ScreenGroup {
-    wire::ScreenGroup {
-        id: group.id.into(),
+pub(crate) fn group_info(group: &ScreenGroup) -> ScreenGroupInfo {
+    ScreenGroupInfo {
+        id: group.id,
         name: group.label(),
-        power: wire::MarkerPower::from(group.marker_power).into(),
-        screen_ids: group.screens.iter().copied().map(u32::from).collect(),
+        marker_power: group.marker_power,
+        screens: group.screens.clone(),
+        exposure: group.exposure,
         automatic: group.is_automatic(),
-        preset: group.exposure.map(Into::into),
     }
 }
 
-/// Every group and calibrated screen, for clients that show them without a tracker. Can take a while
-/// after a calibration.
-pub(crate) fn wire_list(
-    groups: &ScreenGroups,
-    calibrations: &Calibrations,
-) -> wire::ScreenGroupListReply {
+/// Every group and calibrated screen, to show them without a tracker. Can take a while after a
+/// calibration.
+pub(crate) fn group_list(groups: &ScreenGroups, calibrations: &Calibrations) -> ScreenGroupList {
     let screens = calibrated_screens(calibrations);
     let groups = groups.settled(&screens);
     let resolved = groups.resolved(&screens);
-    wire::ScreenGroupListReply {
-        start_group: usable_group(&resolved, groups.start()).map(|group| group.id.into()),
-        groups: resolved.iter().map(wire_group).collect(),
+    ScreenGroupList {
+        start_group: usable_group(&resolved, groups.start()).map(|group| group.id),
+        groups: resolved.iter().map(group_info).collect(),
         screens: calibrations
             .iter()
-            .map(|(id, calibration)| wire::CalibratedScreen {
-                looks_like: screens.like(id).map(u32::from).collect(),
-                ..wire_screen(id, calibration)
+            .map(|(id, calibration)| CalibratedScreen {
+                looks_like: screens.like(id).collect(),
+                ..screen_info(id, calibration)
             })
             .collect(),
-        exposure_overrides: groups
-            .exposure_overrides()
-            .map(|(uuid, mode)| wire::ExposureOverride {
-                uuid: uuid.to_vec(),
-                mode: wire::ExposureMode::from(mode).into(),
-            })
-            .collect(),
+        exposure_overrides: groups.exposure_overrides().collect(),
         look_alikes: look_alikes(&groups, calibrations)
             .iter()
-            .filter_map(|found| wire_look_alike(found, calibrations))
+            .filter_map(|found| shown_look_alike(found, calibrations))
             .collect(),
     }
 }
 
-fn wire_screen(id: ScreenId, calibration: &ScreenCalibration<f32>) -> wire::CalibratedScreen {
+fn screen_info(id: ScreenId, calibration: &ScreenCalibration<f32>) -> CalibratedScreen {
     let (width_m, height_m) = calibration.picture_size().unwrap_or_default();
     let markers = calibration
         .object_points
         .map(|p| on_picture(calibration, p.xy()));
-    wire::CalibratedScreen {
-        id: u32::from(id),
-        power: wire::MarkerPower::from(calibration.marker_power).into(),
+    CalibratedScreen {
+        id,
+        marker_power: calibration.marker_power,
         markers: if width_m > 0.0 {
             markers.to_vec()
         } else {
@@ -268,26 +261,25 @@ fn wire_screen(id: ScreenId, calibration: &ScreenCalibration<f32>) -> wire::Cali
     }
 }
 
-fn wire_look_alike(found: &LookAlike, calibrations: &Calibrations) -> Option<wire::LookAlike> {
+fn shown_look_alike(found: &LookAlike, calibrations: &Calibrations) -> Option<ShownLookAlike> {
     let calibration = calibrations.get(found.screen)?;
-    Some(wire::LookAlike {
-        screen: u32::from(found.screen),
-        like: u32::from(found.like),
-        r#move: found.fix.map(|fix| wire::MarkerMove {
-            marker: fix.marker as u32,
-            to: Some(on_picture(calibration, fix.to.cast())),
+    Some(ShownLookAlike {
+        screen: found.screen,
+        like: found.like,
+        fix: found.fix.map(|fix| MarkerMove {
+            marker: fix.marker,
+            to: on_picture(calibration, fix.to.cast()),
             distance_m: fix.distance_m as f32,
         }),
     })
 }
 
 /// A place in the screen's plane, in 0..1 of the picture's width and height.
-fn on_picture(calibration: &ScreenCalibration<f32>, place: nalgebra::Point2<f32>) -> wire::Vector2 {
-    let place = calibration.homography.transform_point(&place);
-    wire::Vector2 {
-        x: place.x,
-        y: place.y,
-    }
+fn on_picture(
+    calibration: &ScreenCalibration<f32>,
+    place: nalgebra::Point2<f32>,
+) -> nalgebra::Vector2<f32> {
+    calibration.homography.transform_point(&place).coords
 }
 
 #[cfg(test)]
@@ -320,10 +312,8 @@ mod tests {
                 screens: vec![ScreenId::new(0), ScreenId::new(2)],
                 exposure: None,
             };
-            let wire::ScreenGroup {
-                name, automatic, ..
-            } = wire_group(&group);
-            (name, automatic)
+            let shown = group_info(&group);
+            (shown.name, shown.automatic)
         };
         assert_eq!(
             group(ScreenGroupId::new(1), ""),

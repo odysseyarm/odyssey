@@ -1,8 +1,8 @@
 //! Forgetting every pairing of a dongle or a tracker, from the settings of what forgets.
 
 use gpui::{Context, Div, Entity, EventEmitter, ParentElement as _, Styled as _, div};
-use odyssey_hub_client::client::{Client, ClientError};
 use odyssey_hub_common::device::Device;
+use odyssey_hub_server::{HubError, HubService};
 
 use super::{NOT_CONNECTED, on_runtime};
 use crate::components::ui::{ButtonKind, button};
@@ -44,10 +44,10 @@ impl Paired {
         }
     }
 
-    async fn forget(self, client: Client) -> Result<(), ClientError> {
+    async fn forget(self, service: HubService) -> Result<(), HubError> {
         match self {
-            Self::Dongle(id) => client.clear_dongle_bonds(id).await,
-            Self::Tracker(device) => client.device(device).clear_bond().await,
+            Self::Dongle(id) => service.clear_dongle_bonds(&id).await,
+            Self::Tracker(device) => service.device(device.uuid).clear_bonds().await,
         }
     }
 }
@@ -88,7 +88,7 @@ impl Forget {
 
     fn forget(&mut self, cx: &mut Context<'_, Self>) {
         cx.notify();
-        let Some(client) = self.hub.read(cx).client() else {
+        let Some(service) = self.hub.read(cx).service() else {
             self.status = NOT_CONNECTED.into();
             return;
         };
@@ -97,7 +97,7 @@ impl Forget {
         let paired = self.paired.clone();
         cx.spawn(async move |this, cx| {
             let done = paired.done();
-            let outcome = on_runtime(paired.forget(client)).await;
+            let outcome = on_runtime(paired.forget(service)).await;
             let _ = this.update(cx, |this, cx| {
                 this.running = false;
                 this.status = match outcome {

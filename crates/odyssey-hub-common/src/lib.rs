@@ -4,8 +4,10 @@
 uniffi::setup_scaffolding!();
 
 pub mod accessory;
+pub mod bond;
 pub mod config;
 pub mod device;
+pub mod dongle;
 pub mod events;
 pub mod firmware_version;
 mod hexkeymap;

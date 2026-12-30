@@ -47,6 +47,7 @@ use odyssey_autocalib::orbbec::RuntimeStatus;
 use odyssey_autocalib::session::Step;
 use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::UiState;
+use odyssey_hub_server::MarkerHold;
 use odyssey_phone_capture::Place;
 pub(super) use phone::area_of;
 use phone::picture_of;
@@ -257,7 +258,7 @@ pub(crate) struct Wizard {
     flow: Option<Task<()>>,
     camera_poll: Option<Task<()>>,
     /// Keeps the markers of the chosen screen lit while the camera looks at it.
-    marker_light: Option<tokio_util::task::AbortOnDropHandle<()>>,
+    marker_light: Option<MarkerHold>,
     finding_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
     /// Event pumps and one-shot loaders that live as long as the wizard.

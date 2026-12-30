@@ -9,10 +9,10 @@ use gpui::{
     App, AppContext as _, Context, Div, Entity, Focusable as _, IntoElement, ParentElement as _,
     Render, SharedString, Styled as _, Subscription, Window, div,
 };
-use odyssey_hub_client::client::Client;
 use odyssey_hub_common::config::DEFAULT_SIGHT_ORIGIN;
 use odyssey_hub_common::device::{Availability, Device};
 use odyssey_hub_common::events::TrackingEvent;
+use odyssey_hub_server::HubService;
 use tokio_util::sync::CancellationToken;
 
 use super::device_state::{DeviceState, Failure, Operation};
@@ -139,10 +139,10 @@ impl DeviceControls {
     }
 
     fn load_sight_offset(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.hub.read(cx).client().filter(|_| self.connected) else {
+        let Some(service) = self.hub.read(cx).service().filter(|_| self.connected) else {
             return;
         };
-        let tracker = client.device(self.device.clone());
+        let tracker = service.device(self.device.uuid);
         let reply = runtime::spawn(async move { tracker.sight_offset().await });
         cx.spawn(async move |this, cx| match reply.await {
             Ok(Ok(origin)) => {
@@ -200,15 +200,15 @@ impl DeviceControls {
         Some((kind, text.into()))
     }
 
-    pub(super) fn client(&mut self, cx: &mut Context<Self>) -> Option<Client> {
-        let client = self.hub.read(cx).client().filter(|_| self.connected);
-        if client.is_none() {
+    pub(super) fn service(&mut self, cx: &mut Context<Self>) -> Option<HubService> {
+        let service = self.hub.read(cx).service().filter(|_| self.connected);
+        if service.is_none() {
             self.state.error = Some(
                 "The tracker isn't connected. Turn it on or plug it in, then try again.".to_owned(),
             );
             cx.notify();
         }
-        client
+        service
     }
 
     pub(super) fn start_operation(
@@ -240,7 +240,7 @@ impl DeviceControls {
         } else {
             None
         };
-        let Some(client) = self.client(cx) else {
+        let Some(service) = self.service(cx) else {
             return;
         };
         if !self.state.begin(operation) {
@@ -248,7 +248,7 @@ impl DeviceControls {
         }
         cx.notify();
         let reply = runtime::spawn(super::zeroing::run_operation(
-            client.device(self.device.clone()),
+            service.device(self.device.uuid),
             operation,
             sample,
             origin,

@@ -207,8 +207,6 @@ pub struct UiState {
     pub failed_firmware: Vec<FailedFirmware>,
     /// Overrides the default motion setting. `None` leaves the app's preference unchanged.
     pub reduce_motion: Option<bool>,
-    /// The user has seen that closing the window leaves Odyssey running in the tray.
-    pub tray_notice_seen: bool,
     /// The screen last chosen on the Games page for each game, by game id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub game_screens: BTreeMap<String, ScreenId>,

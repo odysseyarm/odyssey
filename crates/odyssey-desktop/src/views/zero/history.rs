@@ -4,16 +4,17 @@
 use std::collections::HashMap;
 
 use futures::StreamExt as _;
-use gpui::{Context, Task};
+use gpui::{Context, Entity, Task};
 use odyssey_common::ScreenId;
-use odyssey_hub_client::client::Client;
 use odyssey_hub_client::tracking_history::TrackingHistory;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, TrackingEvent};
+use odyssey_hub_server::HubService;
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::ZeroView;
+use crate::hub::Hub;
 use crate::runtime;
 
 /// Events kept per device: more than the longest shot delay, 1023 ms. A tracker makes one for each
@@ -33,66 +34,61 @@ fn record(history: &mut HistoryByDevice, uuid: [u8; 6], event: TrackingEvent) {
         .push(event);
 }
 
+/// Sends the tracking events that are about the chosen screen, and keeps its markers lit.
 async fn stream_tracking(
+    service: impl Future<Output = Option<HubService>>,
     updates: mpsc::Sender<(Device, TrackingEvent)>,
     mut screen: watch::Receiver<Option<ScreenId>>,
 ) {
+    let Some(service) = service.await else {
+        return;
+    };
     loop {
         let selected = *screen.borrow_and_update();
-        let Some(selected) = selected else {
-            if screen.changed().await.is_err() {
-                return;
+        let events = selected.map(|screen| service.subscribe_events_for_screen(screen));
+        let mut events = match events.transpose() {
+            Ok(events) => events.unwrap_or_else(|| futures::stream::pending().boxed()),
+            Err(error) => {
+                tracing::warn!("Zero can't follow the trackers: {error}");
+                futures::stream::pending().boxed()
             }
-            continue;
         };
-        let result = tokio::select! {
-            changed = screen.changed() => {
-                if changed.is_err() {
-                    return;
+        loop {
+            tokio::select! {
+                changed = screen.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    break;
                 }
-                continue;
-            }
-            result = async {
-                let client = Client::connect().await?;
-                let mut events = client.subscribe_events_for_screen(selected).await?;
-                while let Some(event) = events.next().await {
+                Some(event) = events.next() => {
                     if let Event::DeviceEvent(DeviceEvent(
                         device,
                         DeviceEventKind::TrackingEvent(tracking),
-                    )) = event?
-                        && tracking.screen_id == selected
+                    )) = event
+                        && Some(tracking.screen_id) == selected
                         && updates.send((device, tracking)).await.is_err()
                     {
-                        return Ok::<_, eros::ErrorUnion>(());
+                        return;
                     }
-                }
-                Ok(())
-            } => result,
-        };
-        if updates.is_closed() {
-            return;
-        }
-        if let Err(error) = result {
-            tracing::warn!("Zero tracking stream disconnected: {error}");
-        }
-        tokio::select! {
-            () = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
-            changed = screen.changed() => {
-                if changed.is_err() {
-                    return;
                 }
             }
         }
     }
 }
 
-/// Window-owned RPC stream keeps markers active only while Zero is open.
+/// The window owns the stream, so the markers are only lit while Zero is open.
 pub(super) fn follow_tracking(
+    hub: &Entity<Hub>,
     screen: watch::Receiver<Option<ScreenId>>,
     cx: &mut Context<ZeroView>,
 ) -> Task<()> {
     let (updates, mut receiver) = mpsc::channel(128);
-    let stream = AbortOnDropHandle::new(runtime::spawn(stream_tracking(updates, screen)));
+    let stream = AbortOnDropHandle::new(runtime::spawn(stream_tracking(
+        hub.read(cx).started(),
+        updates,
+        screen,
+    )));
     cx.spawn(async move |this, cx| {
         let _stream = stream;
         while let Some((device, event)) = receiver.recv().await {

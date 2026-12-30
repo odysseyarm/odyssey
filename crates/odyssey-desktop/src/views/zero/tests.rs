@@ -147,10 +147,8 @@ fn a_shot_zeroes_only_while_zero_on_each_shot_is_ticked(cx: &mut TestAppContext)
         .expect("test window open");
 }
 
-#[gpui::test]
-fn an_unsaved_zero_is_remembered_after_the_window_closes(cx: &mut TestAppContext) {
-    crate::test_app::start(cx);
-    let uuid = [7; 6];
+/// Closes the Zero window with a zero of this tracker that isn't saved.
+pub(crate) fn leave_unsaved(uuid: [u8; 6], cx: &mut TestAppContext) {
     let window = cx.add_window(|window, cx| {
         cx.global::<WorkspaceHandle>()
             .0
@@ -164,8 +162,16 @@ fn an_unsaved_zero_is_remembered_after_the_window_closes(cx: &mut TestAppContext
     let controls = window.root(cx).expect("test window open");
     cx.update(|cx| {
         cx.set_global(ZeroWindow::Closed(HashMap::from([(uuid, controls)])));
-        assert_eq!(left_unsaved(cx), Some(uuid));
     });
+}
+
+#[gpui::test]
+fn an_unsaved_zero_is_remembered_after_the_window_closes(cx: &mut TestAppContext) {
+    crate::test_app::start(cx);
+    assert_eq!(cx.update(|cx| left_unsaved(cx)), None);
+    leave_unsaved(TRACKER, cx);
+    assert_eq!(cx.update(|cx| left_unsaved(cx)), Some(TRACKER));
+    assert_eq!(cx.update(|cx| unsaved(cx)), Some(TRACKER));
 }
 
 #[gpui::test]

@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
-use odyssey_hub_client::client::{ClientError, FailureReason, RpcError};
+use odyssey_hub_server::{DeviceFailure, HubError};
 
 use crate::theme::Palette;
 
@@ -37,42 +37,43 @@ impl std::fmt::Display for NoHub {
 
 impl std::error::Error for NoHub {}
 
+/// A failure that the user can do something about.
+#[derive(Clone, Copy, Debug)]
+enum Reason {
+    NoHub,
+    Device(DeviceFailure),
+}
+
 /// Turns a failure into something a customer can act on.
-pub(super) fn rpc_failure(context: &str, error: &eros::ErrorUnion) -> OpStatus {
+pub(super) fn hub_failure(context: &str, error: &eros::ErrorUnion) -> OpStatus {
     let reason = if error.is_inner::<NoHub>() {
-        Some(FailureReason::HubNotRunning)
-    } else if let Some(error) = error.downcast_inner_ref::<ClientError>() {
-        error.reason()
+        Some(Reason::NoHub)
     } else {
-        error
-            .downcast_inner_ref::<RpcError>()
-            .and_then(RpcError::reason)
+        let error = error.downcast_inner_ref::<HubError>();
+        error.and_then(HubError::device_failure).map(Reason::Device)
     };
     failure(context, reason, format!("{error:#}"))
 }
 
-fn failure(context: &str, reason: Option<FailureReason>, detail: String) -> OpStatus {
+fn failure(context: &str, reason: Option<Reason>, detail: String) -> OpStatus {
     let summary = match reason {
-        Some(FailureReason::SharedExposure) => {
+        Some(Reason::Device(DeviceFailure::SharedExposure)) => {
             return OpStatus::Failed {
                 summary: "The frame rate can't change while the exposure is shared. Under Exposure, choose Custom, then try again.".into(),
                 detail: None,
             };
         }
-        Some(FailureReason::DeviceNotConnected) => {
+        Some(Reason::Device(DeviceFailure::NotConnected)) => {
             "Odyssey can't reach the tracker right now. Check the USB cable or Bluetooth \
              connection, then try again."
                 .to_owned()
         }
-        Some(FailureReason::HubNotRunning) => {
-            "Odyssey isn't ready yet. Wait a moment and try again.".to_owned()
-        }
-        Some(FailureReason::DeviceGone) => {
+        Some(Reason::NoHub) => "Odyssey isn't ready yet. Wait a moment and try again.".to_owned(),
+        Some(Reason::Device(DeviceFailure::Gone)) => {
             "Odyssey lost its connection to the tracker. Make sure it's turned on, then try again."
                 .to_owned()
         }
-        // The hub is part of this program.
-        Some(FailureReason::HubTooOld) | None => format!("Couldn't {context}. Try again."),
+        None => format!("Couldn't {context}. Try again."),
     };
     OpStatus::Failed {
         summary,
@@ -156,10 +157,13 @@ mod tests {
     #[test]
     fn the_reason_decides_what_the_user_reads() {
         for (reason, advice) in [
-            (FailureReason::SharedExposure, "choose Custom"),
-            (FailureReason::DeviceNotConnected, "USB cable"),
-            (FailureReason::DeviceGone, "turned on"),
-            (FailureReason::HubNotRunning, "Wait a moment"),
+            (
+                Reason::Device(DeviceFailure::SharedExposure),
+                "choose Custom",
+            ),
+            (Reason::Device(DeviceFailure::NotConnected), "USB cable"),
+            (Reason::Device(DeviceFailure::Gone), "turned on"),
+            (Reason::NoHub, "Wait a moment"),
         ] {
             let read = summary(failure("save", Some(reason), "any text".into()));
             assert!(read.contains(advice), "{reason:?}: {read}");
@@ -172,10 +176,10 @@ mod tests {
     fn the_reason_is_found_in_every_error_of_a_panel() {
         let dropped = std::io::Error::other("the task ended");
         assert_eq!(
-            summary(rpc_failure("save", &eros::ErrorUnion::from(dropped))),
+            summary(hub_failure("save", &eros::ErrorUnion::from(dropped))),
             "Couldn't save. Try again."
         );
-        let early = summary(rpc_failure("save", &eros::ErrorUnion::from(NoHub)));
+        let early = summary(hub_failure("save", &eros::ErrorUnion::from(NoHub)));
         assert!(early.contains("isn't ready yet"), "{early}");
     }
 }

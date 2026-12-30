@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use futures::{FutureExt as _, StreamExt as _};
 use odyssey_hub_common::device::Device;
+use odyssey_hub_common::dongle::DongleState;
 use odyssey_hub_common::events::Event;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ProductId;
@@ -38,7 +39,7 @@ use self::refused_devices::{Refused, RefusedUnit, open_dongle};
 use super::context::{DeviceAddress, DeviceTaskContext, SavedSettings};
 use super::device_handles::DeviceHandles;
 use super::hub_manager::{HubManager, HubManagerInit, list_unserved_dongle};
-use super::messages::{DongleState, Message};
+use super::messages::Message;
 use crate::log_spans;
 
 /// The application version in USB string descriptor 4, `None` when it is missing or

@@ -10,11 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, Entity, Global};
-use odyssey_hub_client::client::Client;
 use odyssey_hub_common::config;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_hub_server::firmware;
+use odyssey_hub_server::{HubService, firmware};
 use parking_lot::Mutex;
 
 use super::update_record::UpdateRecords;
@@ -136,7 +135,7 @@ pub(crate) struct FirmwareUpdateManager {
     bootloader_sessions: Arc<Mutex<HashMap<[u8; 6], bool>>>,
     records: UpdateRecords,
     resume_attempted: Arc<Mutex<HashSet<[u8; 6]>>>,
-    client: Arc<Mutex<Option<Client>>>,
+    service: Arc<Mutex<Option<HubService>>>,
     pub(super) dongles: Arc<Mutex<super::dongle_update::DongleUpdates>>,
 }
 
@@ -187,7 +186,7 @@ impl FirmwareUpdateManager {
             bootloader_sessions: Arc::new(Mutex::new(HashMap::new())),
             records: UpdateRecords::default(),
             resume_attempted: Arc::new(Mutex::new(HashSet::new())),
-            client: Arc::new(Mutex::new(None)),
+            service: Arc::new(Mutex::new(None)),
             dongles: Arc::new(Mutex::new(super::dongle_update::DongleUpdates::default())),
         }
     }
@@ -213,13 +212,13 @@ impl FirmwareUpdateManager {
         });
         let ticker = cx.new(|_| UpdateTicker);
         let hub = cx.global::<HubHandle>().0.clone();
-        manager.set_client(hub.read(cx).client());
+        manager.set_service(hub.read(cx).service());
         manager.set_devices(hub.read(cx).devices.clone());
         manager.set_dongle_versions(hub.read(cx).dongles.clone());
         super::dongle_update::watch_dongles(manager.clone());
         let mirror = manager.clone();
         cx.observe(&hub, move |hub, cx| {
-            mirror.set_client(hub.read(cx).client());
+            mirror.set_service(hub.read(cx).service());
             mirror.set_devices(hub.read(cx).devices.clone());
             mirror.set_dongle_versions(hub.read(cx).dongles.clone());
         })
@@ -368,14 +367,14 @@ impl FirmwareUpdateManager {
         &self.records
     }
 
-    /// The hub client as of the last device-list change. An update that no click started,
+    /// The hub service as of the last device-list change. An update that no click started,
     /// such as a resume, reaches the hub through it.
-    pub(super) fn client(&self) -> Option<Client> {
-        self.client.lock().clone()
+    pub(super) fn service(&self) -> Option<HubService> {
+        self.service.lock().clone()
     }
 
-    fn set_client(&self, client: Option<Client>) {
-        *self.client.lock() = client;
+    fn set_service(&self, service: Option<HubService>) {
+        *self.service.lock() = service;
     }
 
     /// The units to continue now, without a click: those in stage2 DFU mode with a record
@@ -447,6 +446,20 @@ impl FirmwareUpdateManager {
             .lock()
             .get(&uuid)
             .is_some_and(|device| device.updating)
+    }
+
+    /// What is being updated now: the trackers, and whether a dongle is too.
+    pub(crate) fn running(cx: &App) -> (Vec<[u8; 6]>, bool) {
+        let Some(ManagerHandle { manager, .. }) = cx.try_global() else {
+            return (Vec::new(), false);
+        };
+        let states = manager.states.lock();
+        let trackers = states.iter().filter(|(_, device)| device.updating);
+        let mut trackers: Vec<_> = trackers.map(|(uuid, _)| *uuid).collect();
+        drop(states);
+        trackers.sort_unstable();
+        let dongle = manager.dongles.lock().jobs.values().any(|job| job.active);
+        (trackers, dongle)
     }
 
     pub(crate) fn get_visible_updates(&self) -> Vec<[u8; 6]> {

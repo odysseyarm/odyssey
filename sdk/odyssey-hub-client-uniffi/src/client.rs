@@ -630,68 +630,42 @@ impl Client {
 
     /// Zeroes `device` so that its aimpoint lands on `target`.
     ///
-    /// `translation` is where the sight line starts relative to the tracker, in meters. Returns
-    /// how it ended. Every connected app also gets a `ZeroResult` device event.
+    /// `translation` is where the sight line starts relative to the tracker, in meters. Without it,
+    /// the device keeps its sight offset, which the user may have measured. With `tracking_event`,
+    /// the hub uses that event's pose, such as the one your app checked the aim with. Without it,
+    /// it uses the device's current tracking.
     ///
-    /// # Errors
+    /// Returns how it ended. Every connected app also gets a `ZeroResult` device event.
     ///
-    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
-    /// closed, or a typed RPC or connection failure.
-    ///
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-    #[uniffi::method]
-    pub async fn zero(
-        &self,
-        device: Device,
-        translation: crate::funny::Vector3f32,
-        target: crate::funny::Vector2f32,
-    ) -> Result<ZeroOutcome, ClientError> {
-        let translation = odyssey_hub_server_interface::Vector3 {
-            x: translation.x,
-            y: translation.y,
-            z: translation.z,
-        };
-        let target = odyssey_hub_server_interface::Vector2 {
-            x: target.x,
-            y: target.y,
-        };
-
-        self.until_closed(self.device(device).await?.zero(translation, target, None))
-            .await
-            .map(Into::into)
-    }
-
-    /// Zeroes `device` so that its aimpoint lands on `target`, keeping its sight offset.
-    ///
-    /// The hub changes only the angle of the zero. With `tracking_event`, it uses that event's
-    /// pose, such as the one your app checked the aim with. Without it, it uses the device's
-    /// current tracking. Returns how it ended. Every connected app also gets a `ZeroResult`
-    /// device event.
-    ///
-    /// This call uses a hub service that has no compatibility promise, so a release of Odyssey
-    /// Desktop can remove it. Odyssey Desktop 0.7.5 and earlier don't have it. Without it, the
-    /// call fails with `DesktopTooOld` as the reason. Call `zero` in that case, which replaces the
-    /// sight offset.
+    /// Odyssey Desktop 0.7.5 and older can't keep the sight offset. With them, a call without
+    /// `translation` fails with `DesktopTooOld` as the reason.
     ///
     /// # Errors
     ///
     /// Returns `InvalidArgument` if the device data or the screen of `tracking_event` is invalid,
     /// `NotConnected` if the client is closed, or a typed RPC or connection failure.
     ///
-    /// Since: UniFFI SDK 0.4.2.
-    #[uniffi::method]
-    pub async fn rezero(
+    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
+    #[uniffi::method(default(tracking_event = None))]
+    pub async fn zero(
         &self,
         device: Device,
+        translation: Option<crate::funny::Vector3f32>,
         target: crate::funny::Vector2f32,
         tracking_event: Option<crate::ffi_common::TrackingEvent>,
     ) -> Result<ZeroOutcome, ClientError> {
+        let translation = translation.map(|offset| odyssey_hub_server_interface::Vector3 {
+            x: offset.x,
+            y: offset.y,
+            z: offset.z,
+        });
         let target = odyssey_hub_server_interface::Vector2 {
             x: target.x,
             y: target.y,
         };
         let tracking_event = tracking_event.map(TryInto::try_into).transpose()?;
-        self.until_closed(self.device(device).await?.rezero(target, tracking_event))
+        let device = self.device(device).await?;
+        self.until_closed(device.zero(translation, target, tracking_event))
             .await
             .map(Into::into)
     }

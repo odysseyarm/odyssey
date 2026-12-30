@@ -10,7 +10,6 @@ use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::quality::Verdict;
 use crate::views::calibrate::automatic::worker::{Command, Failure, NextStep};
-use crate::views::calibrate::marker_light::hold_markers_lit;
 
 /// What the recommended button of a step does. Enter does the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,8 +72,7 @@ impl Wizard {
     /// The hub lights a screen's markers only on request, so the wizard holds one for the screen
     /// chosen in Setup. It starts once the color frames are captured and the screen is being
     /// solved, so the markers have that time to connect and their light never lands in the
-    /// capture. Runs again when the hub changes, in case a stage began before it connected or it
-    /// stopped lighting the markers.
+    /// capture. Runs again when the hub changes, in case a stage began before it ran.
     pub(super) fn sync_marker_light(&mut self, cx: &mut Context<Self>) {
         let wanted = !self.demo
             && match self.stage {
@@ -90,18 +88,17 @@ impl Wizard {
             self.marker_light = None;
             return;
         }
-        if self
-            .marker_light
-            .as_ref()
-            .is_some_and(|hold| !hold.is_finished())
-        {
+        if self.marker_light.is_some() {
             return;
         }
-        let Some(client) = cx.global::<HubHandle>().0.read(cx).client() else {
-            tracing::warn!("Markers not requested yet: the hub client is not connected");
+        let Some(service) = cx.global::<HubHandle>().0.read(cx).service() else {
+            tracing::warn!("Markers not requested yet: the hub doesn't run");
             return;
         };
-        self.marker_light = Some(hold_markers_lit(client, self.screen_id()));
+        match service.hold_markers(self.screen_id()) {
+            Ok(hold) => self.marker_light = Some(hold),
+            Err(error) => tracing::warn!(%error, "Could not light the markers"),
+        }
     }
 
     /// Stops the camera and takes the pattern down.

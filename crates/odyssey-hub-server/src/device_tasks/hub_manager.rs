@@ -15,24 +15,20 @@ use std::time::Duration;
 use backon::{ConstantBuilder, Retryable as _};
 use futures::stream::{self, BoxStream, StreamExt as _};
 use futures_concurrency::stream::Merge as _;
-use odyssey_hub_common::events::Event;
-use odyssey_hub_server_interface::DonglePairing;
+use odyssey_hub_common::dongle::{BondedTracker, DongleInfo, DonglePairing, DongleState};
 use odyssey_protocol::v1::PairingError;
 use odyssey_usb::Result;
-use odyssey_usb::device::{DeviceSnapshot, MuxDevice, PairingEvent, VmDevice};
+use odyssey_usb::device::{DeviceSnapshot, MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_stream::wrappers::ReceiverStream;
-use tracing::{Instrument as _, debug, error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use self::commands::ControlCommand;
 use self::dongle::DongleIdentity;
 use super::context::{DeviceAddress, DeviceTaskContext};
 use super::device_handles::DeviceHandles;
-use super::messages::{
-    BondedTracker, DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message,
-    TaskError, pairing_failure,
-};
+use super::messages::{DeviceTaskMessage, DongleTaskMessage, Message, TaskError};
 
 /// Consecutive failed connect attempts to a dongle-reported device before the hub
 /// manager waits for a fresh snapshot instead of retrying on its own.
@@ -309,21 +305,6 @@ impl HubManager {
 
     async fn on_dongle_command(&mut self, command: ControlCommand) {
         match command {
-            ControlCommand::StartPairing { timeout_ms, reply } => {
-                let result = self
-                    .hub
-                    .start_pairing(timeout_ms)
-                    .await
-                    .map_err(TaskError::from);
-                if result.is_ok() {
-                    self.spawn_pairing_result_watcher();
-                }
-                let _ = reply.send(result);
-            }
-            ControlCommand::CancelPairing { reply } => {
-                let result = self.hub.cancel_pairing().await.map_err(TaskError::from);
-                let _ = reply.send(result);
-            }
             ControlCommand::PairTracker { tracker, reply } => {
                 let _ = reply.send(self.pair_tracker(&tracker).await);
             }
@@ -359,53 +340,6 @@ impl HubManager {
         self.context
             .send_message(Message::DongleUpdate(self.dongle_info().await))
             .await;
-    }
-
-    /// Reports the outcome of a pairing attempt as a `DonglePairingResult` event once the
-    /// dongle settles it. An attempt that a newer one replaces reports nothing.
-    ///
-    /// Detached on purpose: it only waits for one answer from the dongle and broadcasts it,
-    /// and it ends on its own when the hub disconnects.
-    fn spawn_pairing_result_watcher(&self) {
-        let hub = self.hub.clone();
-        let context = self.context.clone();
-        let dongle_id = self.dongle.id.clone();
-        tokio::spawn(
-            async move {
-                let (success, paired_address, paired_name, error) =
-                    match hub.wait_pairing_event().await {
-                        Ok(PairingEvent::Result(device)) => {
-                            (true, device.addr, device.name.to_string(), String::new())
-                        }
-                        Ok(PairingEvent::Failed(error)) => {
-                            (false, [0; 6], String::new(), pairing_failure(error).into())
-                        }
-                        // The newer attempt has a watcher of its own.
-                        Err(odyssey_usb::Error::PairingReplaced) => return,
-                        Err(e) => (false, [0; 6], String::new(), e.to_string()),
-                    };
-                if success && !paired_name.is_empty() {
-                    tracing::info!(
-                        "pairing: storing name {:?} for addr={:02x?}",
-                        paired_name,
-                        paired_address
-                    );
-                    context
-                        .bond_names
-                        .lock()
-                        .await
-                        .insert(paired_address, paired_name.clone());
-                }
-                let _ = context.event_sender.send(Event::DonglePairingResult {
-                    dongle_id,
-                    success,
-                    paired_address,
-                    paired_name,
-                    error,
-                });
-            }
-            .in_current_span(),
-        );
     }
 
     /// Unregisters the dongle and takes its Bluetooth events away from the units it served.

@@ -4,12 +4,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use odyssey_common::ScreenId;
 use odyssey_hub_common::config::{
     ExposureMode, ScreenExposurePreset, ScreenGroup, ScreenGroupId, ScreenGroups as SharedGroups,
     TrackerGroups,
 };
-use odyssey_hub_server_interface::tracker_screens_reply::Uses;
-use odyssey_hub_server_interface::{self as wire, TrackerScreensReply};
+use odyssey_hub_common::screens::{ScreensInUse, TrackerScreens};
 use odyssey_protocol::Port;
 use odyssey_protocol::pag7665::{
     CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, GAIN_REGISTER, Gain,
@@ -27,7 +27,7 @@ use crate::device_tasks::context::Calibrations;
 use crate::device_tasks::messages::TaskError;
 use crate::device_tasks::tracking::{DeviceTracker, ScreenScope};
 use crate::look_alikes::calibrated_screens;
-use crate::screen_group_store::{ScreenGroupStore, usable_group, wire_group};
+use crate::screen_group_store::{ScreenGroupStore, group_info, usable_group};
 
 pub(super) struct ScreenGroups {
     uuid: [u8; 6],
@@ -39,7 +39,7 @@ pub(super) struct ScreenGroups {
     group: Option<ScreenGroupId>,
     pub(super) exposure: ExposureControl,
     clock: Clock,
-    reply: watch::Sender<TrackerScreensReply>,
+    published: watch::Sender<TrackerScreens>,
 }
 
 /// The groups as they apply to `screens`, and the one that a tracker is in. When someone chose its
@@ -107,7 +107,7 @@ impl ScreenGroups {
             screens,
             exposure: ExposureControl::new(memory),
             clock: Clock(Instant::now()),
-            reply: watch::Sender::new(TrackerScreensReply::default()),
+            published: watch::Sender::new(TrackerScreens::default()),
         };
         this.follow_active();
         this
@@ -189,19 +189,19 @@ impl ScreenGroups {
 
     /// Tells subscribers which screens the tracker uses and which it has seen. Sends nothing when
     /// that is what they have, such as after a change to another tracker's group.
-    fn publish_checked(&self, detected_screens: Vec<u32>) {
+    fn publish_checked(&self, detected_screens: Vec<ScreenId>) {
         let active = self
             .active()
             .filter(|_| self.scope() != ScreenScope::Inactive);
-        let reply = TrackerScreensReply {
+        let now = TrackerScreens {
             uses: active.map(|group| {
                 if group.is_chosen() {
-                    Uses::Chosen(wire_group(group))
+                    ScreensInUse::Chosen(group_info(group))
                 } else {
-                    Uses::Group(group.id.into())
+                    ScreensInUse::Group(group.id)
                 }
             }),
-            exposure_mode: wire::ExposureMode::from(self.exposure.mode()).into(),
+            exposure_mode: self.exposure.mode(),
             presets_supported: self.exposure.is_supported(),
             detected_screens,
             apply_error: self.exposure.error().map(explain),
@@ -211,12 +211,11 @@ impl ScreenGroups {
                 .into_iter()
                 .flat_map(|saved| &saved.screens)
                 .copied()
-                .map(u32::from)
                 .collect(),
         };
-        self.reply.send_if_modified(|sent| {
-            let changed = *sent != reply;
-            *sent = reply;
+        self.published.send_if_modified(|sent| {
+            let changed = *sent != now;
+            *sent = now;
             changed
         });
     }
@@ -234,15 +233,15 @@ impl ScreenGroups {
         self.follow_active();
         // A renamed group is still checked. A new calibration or another group isn't.
         let checked = if !calibrated && self.active().map(|group| group.id) == before {
-            self.reply.borrow().detected_screens.clone()
+            self.published.borrow().detected_screens.clone()
         } else {
             Vec::new()
         };
         self.publish_checked(checked);
     }
 
-    pub(super) fn subscribe(&self) -> watch::Receiver<TrackerScreensReply> {
-        self.reply.subscribe()
+    pub(super) fn subscribe(&self) -> watch::Receiver<TrackerScreens> {
+        self.published.subscribe()
     }
 
     pub(super) fn verify(&self, tracker: &DeviceTracker) {
@@ -250,18 +249,18 @@ impl ScreenGroups {
             return;
         };
         if !self.exposure.is_on_group()
-            || self.reply.receiver_count() == 0
+            || self.published.receiver_count() == 0
             || self
-                .reply
+                .published
                 .borrow()
                 .detected_screens
-                .contains(&u32::from(screen_id))
+                .contains(&screen_id)
             || !tracker.confirms_screen(screen_id, &self.screens)
         {
             return;
         }
-        self.reply
-            .send_modify(|reply| reply.detected_screens.push(u32::from(screen_id)));
+        self.published
+            .send_modify(|screens| screens.detected_screens.push(screen_id));
     }
 }
 
@@ -597,7 +596,7 @@ async fn send_exposure(device: &VmDevice, request: Request) -> Result<Answer, Ex
 
 #[cfg(test)]
 mod tests {
-    use odyssey_common::{MarkerPower, ScreenCalibration, ScreenId};
+    use odyssey_common::{MarkerPower, ScreenCalibration};
 
     use super::*;
 

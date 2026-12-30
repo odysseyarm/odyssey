@@ -102,7 +102,7 @@ impl From<common::zero::ZeroOutcome> for ZeroOutcome {
     }
 }
 
-/// The outcome of pairing a device with a dongle.
+/// The outcome of pairing a device with a dongle. Only Odyssey Desktop 0.7.5 and older send it.
 ///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
@@ -141,7 +141,7 @@ pub enum DeviceEventKind {
     BatteryEvent(BatteryEvent),
 }
 
-/// The outcome of pairing a device.
+/// The outcome of pairing a device. Only Odyssey Desktop 0.7.5 and older send it.
 ///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]

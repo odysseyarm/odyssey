@@ -578,7 +578,7 @@ pub unsafe extern "C" fn client_subscribe_device_list(
 
 /// Passes the events of every device to `callback`, and an error when the subscription ends.
 ///
-/// An event, and every text in it, is lent until the callback returns. It is null with an error.
+/// An event is lent until the callback returns. It is null with an error.
 ///
 /// # Safety
 ///
@@ -604,8 +604,10 @@ pub unsafe extern "C" fn client_subscribe_events(
             userdata,
             async move |client| client.subscribe_events().await,
             move |userdata, error, event| {
-                let mut texts = Texts::default();
-                let event = event.map(|event| Event::new(event, &mut texts));
+                let event = match event.map(Event::new) {
+                    Some(None) => return,
+                    event => event.flatten(),
+                };
                 callback(
                     userdata,
                     error,
@@ -895,15 +897,24 @@ pub unsafe extern "C" fn client_subscribe_screen_list(
 
 /// Zeroes `device` so that its aimpoint lands on `target`.
 ///
-/// `translation` is where the sight line starts relative to the tracker, in meters.
+/// `translation` is where the sight line starts relative to the tracker, in meters. If it is null,
+/// the device keeps its sight offset, which the user may have measured.
+///
+/// `tracking_event` is the event that the app checked the aim with. If it is null, the hub uses
+/// where the device is now.
 ///
 /// Every connected app also gets a `ZeroResult` device event.
+///
+/// Odyssey Desktop 0.7.5 and older can't keep the sight offset. With them, a call without
+/// `translation` fails with `DesktopTooOld`.
 ///
 /// # Safety
 ///
 /// * `handle` must be a live runtime from `rt_init`.
 /// * `client` must be a live client from `client_new`.
 /// * `userdata` must be thread-safe and stay valid until it is released.
+/// * `translation` must be null or point to a vector.
+/// * `tracking_event` must be null or point to an event.
 ///
 /// See the crate's ownership contract for the full rules.
 ///
@@ -914,67 +925,17 @@ pub unsafe extern "C" fn client_zero(
     client: *const Client,
     userdata: UserObj,
     device: Device,
-    translation: Vector3f32,
-    target: Vector2f32,
-    callback: extern "C" fn(userdata: *mut c_void, error: *const Error, outcome: ZeroOutcome),
-) {
-    let translation = Vector3 {
-        x: translation.x,
-        y: translation.y,
-        z: translation.z,
-    };
-    let target = Vector2 {
-        x: target.x,
-        y: target.y,
-    };
-    // SAFETY: This function has the same requirements.
-    unsafe {
-        request(
-            handle,
-            client,
-            userdata,
-            async move |client| {
-                client
-                    .device(device.into())
-                    .zero(translation, target, None)
-                    .await
-            },
-            pass_outcome(callback),
-        );
-    }
-}
-
-/// Zeroes `device` so that its aimpoint lands on `target`, and keeps its sight offset.
-///
-/// `tracking_event` is the event that the app checked the aim with. If it is null, the hub uses
-/// where the device is now.
-///
-/// Every connected app also gets a `ZeroResult` device event.
-///
-/// This call uses a part of Odyssey Desktop that has no compatibility promise, so a release can remove
-/// it. Versions up to 0.7.5 don't have it. Without it, the call fails with `DesktopTooOld`. Call
-/// `client_zero` in that case, which replaces the sight offset.
-///
-/// # Safety
-///
-/// * `handle` must be a live runtime from `rt_init`.
-/// * `client` must be a live client from `client_new`.
-/// * `userdata` must be thread-safe and stay valid until it is released.
-/// * `tracking_event` must be null or point to an event.
-///
-/// See the crate's ownership contract for the full rules.
-///
-/// Since: Unreleased.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn client_rezero(
-    handle: *const Handle,
-    client: *const Client,
-    userdata: UserObj,
-    device: Device,
+    translation: *const Vector3f32,
     target: Vector2f32,
     tracking_event: *const TrackingEvent,
     callback: extern "C" fn(userdata: *mut c_void, error: *const Error, outcome: ZeroOutcome),
 ) {
+    // SAFETY: The API requires null or a valid vector.
+    let translation = unsafe { translation.as_ref() }.map(|offset| Vector3 {
+        x: offset.x,
+        y: offset.y,
+        z: offset.z,
+    });
     let target = Vector2 {
         x: target.x,
         y: target.y,
@@ -994,7 +955,7 @@ pub unsafe extern "C" fn client_rezero(
                     .map_err(|_too_high| Failure::invalid_argument("the screen ID is too high"))?;
                 let device = client.device(device.into());
                 device
-                    .rezero(target, tracking_event)
+                    .zero(translation, target, tracking_event)
                     .await
                     .map_err(Failure::from)
             },

@@ -6,8 +6,8 @@ use std::io::{Cursor, Write as _};
 use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, IntoElement as _};
-use odyssey_hub_client::client::DongleInfo;
 use odyssey_hub_common::device::Device;
+use odyssey_hub_common::dongle::DongleInfo;
 use zip::write::SimpleFileOptions;
 
 use super::{SettingsView, usb_diagnostics};

@@ -4,6 +4,7 @@
 use gpui::{AnyElement, Context, Entity, IntoElement as _, Subscription, Task};
 use odyssey_hub_common::config::DEFAULT_SIGHT_ORIGIN;
 use odyssey_hub_common::device::Device;
+use odyssey_hub_server::HubError;
 
 use crate::components::sight_offset::position;
 use crate::components::ui::{self, Button};
@@ -53,22 +54,22 @@ impl Mount {
     }
 
     pub(super) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
-        let client = self.hub.read(cx).client();
-        let Some(client) = client.filter(|_| self.device.events_connected) else {
+        let service = self.hub.read(cx).service();
+        let Some(service) = service.filter(|_| self.device.events_connected) else {
             return;
         };
-        let tracker = client.device(self.device.clone());
+        let tracker = service.device(self.device.uuid);
         let read = runtime::spawn(async move {
-            let (sight, delay_ms) = tokio::join!(tracker.sight_offset(), tracker.get_shot_delay());
-            Ok::<_, String>(Values {
-                sight: sight.map_err(|error| error.to_string())?,
-                delay_ms: delay_ms.map_err(|error| error.to_string())?,
+            Ok::<_, HubError>(Values {
+                sight: tracker.sight_offset().await?,
+                delay_ms: tracker.shot_delay().await,
             })
         });
         self.reading = Some(cx.spawn(async move |this, cx| {
             let values = read
                 .await
-                .unwrap_or_else(|error| Err(error.to_string()))
+                .map_err(|error| error.to_string())
+                .and_then(|values| values.map_err(|error| error.to_string()))
                 .map_err(|error| {
                     tracing::warn!("Couldn't read the sight offset and shot delay: {error}");
                 });

@@ -1,12 +1,8 @@
 //! The device's general config: the impact threshold and the minimum gap between impacts.
 
-use odyssey_hub_client::client::DeviceClient;
+use odyssey_hub_server::{HubDevice, ImpactSetting};
 
 use super::field_issue::{FieldChecker, FieldIssue};
-
-/// Config `kind` ids understood by the hub's read and write config calls.
-pub(super) const IMPACT_THRESHOLD_CONFIG: u8 = 0;
-pub(super) const SUPPRESS_CONFIG: u8 = 1;
 
 // Field names are shared between the parser and the form so an issue can be
 // routed back to the input that produced it.
@@ -39,14 +35,14 @@ pub(super) fn general_parse(
 
 /// Writes the general config.
 pub(super) async fn write_general_config(
-    client: &DeviceClient,
+    device: &HubDevice,
     values: GeneralValues,
 ) -> eros::Result<()> {
-    client
-        .write_config(IMPACT_THRESHOLD_CONFIG, values.impact_threshold)
+    device
+        .set_impact_setting(ImpactSetting::Threshold, values.impact_threshold)
         .await?;
-    client
-        .write_config(SUPPRESS_CONFIG, values.suppress_ms)
+    device
+        .set_impact_setting(ImpactSetting::SuppressMs, values.suppress_ms)
         .await?;
     Ok(())
 }

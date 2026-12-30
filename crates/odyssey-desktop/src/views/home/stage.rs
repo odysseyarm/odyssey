@@ -57,7 +57,7 @@ impl HomeView {
 
     pub(super) fn tracker_status(&self, cx: &Context<Self>) -> Option<TrackerStatus> {
         self.workspace.read(cx).selected_device?;
-        let hub_connected = self.hub.read(cx).client.is_some();
+        let hub_connected = self.hub.read(cx).service.is_some();
         Some(TrackerStatus::of(self.tracker(cx), hub_connected))
     }
 

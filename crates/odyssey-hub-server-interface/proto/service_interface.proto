@@ -42,82 +42,19 @@ service Service {
   rpc SubscribeShotDelay(SubscribeShotDelayRequest) returns (stream GetShotDelayReply) {}
 }
 
-// RPCs for the Odyssey app and support tools. They carry no compatibility promise and
-// can change or disappear in any release.
+// Calls for our own tools, which can change or disappear in any release.
+//
+// Desktop runs the hub in its own process and doesn't need any: it calls the functions of
+// `HubService`.
 service Internal {
-  rpc GetSightOffset(Device) returns (SightOffsetReply) {}
-  // Keeps the active sight translation. Desktop supplies only a target and optional pose.
-  rpc Rezero(ZeroRequest) returns (ZeroReply) {}
-  // Puts back the zero that the last ResetZero or ClearZero replaced.
-  rpc UndoZeroChange(Device) returns (ZeroReply) {}
-  // The screens this tracker uses, and where it takes its exposure from.
-  rpc SubscribeTrackerScreens(Device) returns (stream TrackerScreensReply) {}
-  // Moves every tracker to a group, connected or not. New trackers start there too.
-  rpc MoveAllTrackers(MoveAllTrackersRequest) returns (ScreenGroupChangeReply) {}
-  // Moves some trackers to a group, connected or not. The others stay.
-  rpc MoveTrackers(MoveTrackersRequest) returns (ScreenGroupChangeReply) {}
-  // Has some trackers use only these screens, connected or not. With no screens, they use every
-  // screen of their group again. Moving a tracker does that too.
-  rpc ChooseScreens(ChooseScreensRequest) returns (ScreenGroupChangeReply) {}
-  // Forgets which screens the tracker has seen, and retries its group's exposure if that failed.
-  rpc CheckScreens(Device) returns (EmptyReply) {}
-  // Every screen group and calibrated screen, whether or not a tracker is connected.
-  rpc SubscribeScreenGroupList(EmptyRequest) returns (stream ScreenGroupListReply) {}
-  // Lets the hub decide again where the screens of a group go that someone made. Its trackers stay
-  // on its first screen.
-  rpc RemoveScreenGroup(RemoveScreenGroupRequest) returns (ScreenGroupChangeReply) {}
-  // Undoes the last of these changes, if it is this one and no screen or tracker moved since.
-  rpc UndoScreenGroupChange(UndoScreenGroupChangeRequest) returns (EmptyReply) {}
-  // Chooses where the tracker takes its exposure from. Saved for the tracker.
-  rpc SetExposureMode(SetExposureModeRequest) returns (EmptyReply) {}
-  // Gives the tracker an exposure and gain of its own and has it use them.
-  rpc SetTrackerExposure(SetTrackerExposureRequest) returns (EmptyReply) {}
-  // Sets the exposure and gain of every tracker that takes them from this group. Trackers that
-  // aren't connected follow when they connect.
-  rpc SetGroupExposure(SetGroupExposureRequest) returns (EmptyReply) {}
-  // Whether the tracker's experimental auto exposure is on. Fails on firmware without it.
-  rpc GetAutoExposure(Device) returns (AutoExposureReply) {}
   rpc GetAccessoryRadios(EmptyRequest) returns (AccessoryRadiosReply) {}
   rpc SubscribeAccessoryRadios(EmptyRequest) returns (stream AccessoryRadiosReply) {}
   rpc EnrollAccessory(EnrollAccessoryRequest) returns (EmptyReply) {}
   // Briefly connects to a configured marker control board and sets its Mode to Auto.
   rpc ResetMarkerMode(ResetMarkerModeRequest) returns (EmptyReply) {}
-  // Ends with `installed` or `already_current`, or fails. The update goes on when the caller leaves.
-  rpc UpdateMarkerOta(MarkerOtaRequest) returns (stream MarkerOtaStep) {}
 
-  // USB-only camera stream. The first request selects device/camera/fps. Send another
-  // request every IMAGE_LEASE_RENEW_INTERVAL_MS while frames are being consumed. Modern
-  // devices restore tracking when renewals stop, legacy needs a reboot to track again.
-  rpc StreamImages(stream StreamImagesRequest) returns (stream ImageFrame) {}
-  // Acknowledges a requested device reset, not successful tracking recovery.
-  rpc RebootDevice(Device) returns (EmptyReply) {}
-
-  rpc ExchangeOta(ExchangeOtaRequest) returns (ExchangeOtaReply) {}
-  rpc WriteOtaObject(WriteOtaObjectRequest) returns (EmptyReply) {}
-  rpc ReadConfig(ReadConfigRequest) returns (ReadConfigReply) {}
-  rpc WriteConfig(WriteConfigRequest) returns (EmptyReply) {}
-
-  // Pairing and bonding of ATS devices.
-  rpc StartPairing(StartPairingRequest) returns (EmptyReply) {}
-  rpc CancelPairing(CancelPairingRequest) returns (EmptyReply) {}
-  rpc ClearBond(ClearBondRequest) returns (EmptyReply) {}
-
-  rpc SubscribeDongleList(SubscribeDongleListRequest) returns (stream DongleListReply) {}
-  rpc StartDonglePairing(StartDonglePairingRequest) returns (EmptyReply) {}
-  rpc CancelDonglePairing(CancelDonglePairingRequest) returns (EmptyReply) {}
-  rpc ClearDongleBonds(ClearDongleBondsRequest) returns (EmptyReply) {}
-  // Pairs an ATS device with a dongle. Both are plugged into this computer, so it takes no pairing
-  // mode and no waiting. The dongle forgets the device it had.
-  rpc PairWithDongle(PairWithDongleRequest) returns (PairWithDongleReply) {}
-  rpc SetDeviceName(SetDeviceNameRequest) returns (EmptyReply) {}
-
+  // For an Odyssey that finds another one running.
   rpc BringToFront(EmptyRequest) returns (EmptyReply) {}
-
-  // Multi-bond ATS Lite units (device protocol 0.2.2 and later), over the unit's USB control link.
-  rpc ListBonds(ListBondsRequest) returns (ListBondsReply) {}
-  rpc RemoveBond(RemoveBondRequest) returns (EmptyReply) {}
-  // Pairs this computer's Bluetooth adapter with the unit. The reply comes once the pairing is settled.
-  rpc PairSystemBluetooth(PairSystemBluetoothRequest) returns (PairSystemBluetoothReply) {}
 }
 
 message Matrix3x3 {
@@ -174,138 +111,6 @@ enum DeviceGate {
   DEVICE_GATE_DONGLE_UPDATE_REQUIRED = 7; // Its dongle needs a firmware update.
 }
 
-enum MarkerPower {
-  MARKER_POWER_LOW = 0; // Two-wire markers. Also what an old client that sets nothing means.
-  MARKER_POWER_HIGH = 1; // Third wire connected.
-}
-
-message TrackerScreensReply {
-  // Unset when no screen is calibrated, or it couldn't take its group's exposure.
-  oneof uses {
-    uint32 group = 1; // Every screen of this group, which SubscribeScreenGroupList describes.
-    ScreenGroup chosen = 2; // Those of chosen_screens that it can use, as a group of its own.
-  }
-  // The screens someone chose for it. Empty when it uses every screen of its group.
-  repeated uint32 chosen_screens = 3;
-  repeated uint32 detected_screens = 4;
-  ExposureMode exposure_mode = 5;
-  bool presets_supported = 6; // Whether its firmware can take a group's exposure.
-  optional string apply_error = 7;
-}
-
-// Where a tracker takes its exposure and gain from. Every mode keeps the active group.
-enum ExposureMode {
-  EXPOSURE_MODE_GROUP = 0; // The active group's saved exposure and gain.
-  EXPOSURE_MODE_AUTO = 1; // The firmware's auto exposure.
-  EXPOSURE_MODE_FIXED = 2; // The tracker's own exposure and gain.
-}
-
-message SetExposureModeRequest {
-  Device device = 1;
-  ExposureMode mode = 2;
-}
-
-// The screens that a tracker can aim at without being moved. The hub puts screens together that
-// share marker power and exposure, unless they look alike.
-message ScreenGroup {
-  MarkerPower power = 1;
-  repeated uint32 screen_ids = 2;
-  // The exposure and gain of every tracker that takes them from this group.
-  TrackingExposurePreset preset = 3;
-  uint32 id = 4;
-  string name = 5; // The screens' numbers when nobody named it.
-  bool automatic = 6; // False when someone made it in an earlier version.
-}
-
-message ScreenGroupListReply {
-  repeated ScreenGroup groups = 1;
-  repeated CalibratedScreen screens = 2;
-  repeated ExposureOverride exposure_overrides = 3;
-  // Where new trackers start. Unset when no screen is calibrated.
-  optional uint32 start_group = 4;
-  // Screens to change so that a tracker can use all of those that should go together.
-  repeated LookAlike look_alikes = 5;
-}
-
-// A tracker that doesn't take its exposure from its group, connected or not.
-message ExposureOverride {
-  bytes uuid = 1;
-  ExposureMode mode = 2;
-}
-
-message CalibratedScreen {
-  uint32 id = 1;
-  MarkerPower power = 2;
-  // Where the markers are, in 0..1 of the picture's width and height, origin at the top left.
-  // Markers beside the picture are outside of that. Empty when the calibration can't say.
-  repeated Vector2 markers = 3;
-  float width_m = 4; // Of the picture.
-  float height_m = 5;
-  repeated uint32 looks_like = 6; // Screens that a tracker can mistake it for.
-}
-
-// A screen whose markers a tracker can mistake for those of another one.
-message LookAlike {
-  uint32 screen = 1;
-  uint32 like = 2; // The first screen it looks like.
-  // Unset when no single marker makes the difference.
-  optional MarkerMove move = 3;
-}
-
-// A marker to move so that a screen stops looking like others. It has to be calibrated again then.
-message MarkerMove {
-  uint32 marker = 1; // Its index in CalibratedScreen.markers.
-  Vector2 to = 2; // In the same coordinates.
-  float distance_m = 3;
-}
-
-message ScreenGroupChangeReply {
-  uint32 group = 1;
-  uint64 change = 2; // For UndoScreenGroupChange.
-  optional string problem = 3; // The change is made, but a connected tracker couldn't follow it.
-}
-
-message UndoScreenGroupChangeRequest {
-  uint64 change = 1;
-}
-
-message RemoveScreenGroupRequest {
-  uint32 id = 1;
-}
-
-message TrackingExposurePreset {
-  uint32 exposure_us = 1;
-  uint32 gain = 2;
-}
-
-message AutoExposureReply {
-  bool enabled = 1;
-}
-
-message MoveAllTrackersRequest {
-  uint32 group = 1;
-}
-
-message MoveTrackersRequest {
-  repeated bytes trackers = 1; // Uuids. At least one.
-  uint32 group = 2;
-}
-
-message ChooseScreensRequest {
-  repeated bytes trackers = 1; // Uuids. At least one.
-  repeated uint32 screen_ids = 2;
-}
-
-message SetGroupExposureRequest {
-  uint32 group = 1;
-  TrackingExposurePreset preset = 2;
-}
-
-message SetTrackerExposureRequest {
-  Device device = 1;
-  TrackingExposurePreset preset = 2;
-}
-
 enum DfuMode {
   DFU_MODE_NONE = 0;
   DFU_MODE_BOOTLOADER = 1;
@@ -317,7 +122,6 @@ enum Availability {
   AVAILABILITY_AVAILABLE = 1;
   AVAILABILITY_UNAVAILABLE = 2;
 }
-
 
 message Device {
   bytes uuid = 1;
@@ -354,45 +158,6 @@ message Device {
   Availability camera_settings = 22;
   Availability battery = 23;
   Availability firmware_update = 24;
-}
-
-// Only the first message's fields are read; later messages are lease renewals.
-message StreamImagesRequest {
-  Device device = 1;
-  uint32 camera = 2; // 0 = near-field, 1 = wide-field.
-  uint32 fps = 3; // Requested rate, 1..15. Firmware may cap it lower.
-}
-
-message ImageBounds {
-  uint32 left = 1;
-  uint32 top = 2;
-  uint32 right = 3;
-  uint32 bottom = 4;
-}
-
-// Auxiliary sensor diagnostics, not additional tracking criteria.
-message ImageObjectFeature {
-  uint32 id = 1;
-  float x = 2;
-  float y = 3;
-  uint32 area = 4;
-  uint32 mean_brightness = 5;
-  optional uint32 max_brightness = 6;
-  ImageBounds bounds = 7;
-  optional float radius = 8;
-  optional float aspect_ratio = 9;
-  optional bool is_circle = 10;
-}
-
-message ImageFrame {
-  uint32 frame_id = 1;
-  uint32 timestamp_us = 2;
-  uint32 camera = 3;
-  uint32 width = 4;
-  uint32 height = 5;
-  bytes pixels = 6; // Native-coordinate, full-resolution grayscale.
-  repeated ImageObjectFeature objects = 7;
-  uint32 objects_timestamp_us = 8; // Objects need not be simultaneous with pixels.
 }
 
 message FirmwareVersion {
@@ -440,6 +205,7 @@ message DeviceEvent {
   // The device's new state is in `DeviceEvent.device`.
   message CapabilitiesChangedEvent {}
 
+  // Never sent. Only Odyssey Desktop 0.7.5 and older had calls that led to it.
   message PairingResultEvent {
     bool success = 1;
     bytes paired_address = 2; // 6-byte BLE address on success
@@ -465,6 +231,7 @@ message DeviceEvent {
   }
 }
 
+// Never sent. Only Odyssey Desktop 0.7.5 and older had calls that led to it.
 message DonglePairingResultEvent {
   string dongle_id = 1;
   bool success = 2;
@@ -609,21 +376,6 @@ message EnrollAccessoryRequest {
 message ResetMarkerModeRequest {
   uint64 address = 1;
 }
-message MarkerOtaRequest {
-  uint64 address = 1;
-  string desktop_version = 2;
-}
-message MarkerOtaStep {
-  message Sending {
-    uint32 sent = 1; // Bytes of the firmware that are on the board. After the last one, it restarts.
-    uint32 total = 2;
-  }
-  oneof step {
-    Sending sending = 1;
-    string installed = 2; // The version that the board runs now.
-    string already_current = 3; // The version that it had already.
-  }
-}
 
 message SubscribeShotDelayRequest {
   Device device = 1;
@@ -667,33 +419,13 @@ message WriteVendorRequest {
   bytes data = 3;
 }
 
-message ExchangeOtaRequest {
-  Device device = 1;
-  bytes data = 2;
-}
-message ExchangeOtaReply {
-  bytes data = 1;
-}
-// One nRF DFU data object of a tracker image. The hub rejects trackers without the endpoint.
-message WriteOtaObjectRequest {
-  Device device = 1;
-  reserved 2;
-  uint32 total = 3;
-  uint32 offset = 4;
-  bytes bytes = 5;
-  uint32 crc = 6;
-}
-
-message SightOffsetReply {
-  // Unset while the hub assumes the default sight origin.
-  Vector2 origin_m = 1;
-}
-
 message ZeroRequest {
   Device device = 1;
+  // Where the sight line starts on the device, in meters. Without one, the device keeps the sight
+  // offset it has. Odyssey Desktop 0.7.5 and older refuse such a request with INVALID_ARGUMENT.
   Vector3 translation = 2;
-  Vector2 target = 3;
-  DeviceEvent.TrackingEvent tracking_event = 4;
+  Vector2 target = 3; // In 0..1 of the screen's width and height.
+  DeviceEvent.TrackingEvent tracking_event = 4; // What the user aimed with. Without one, the hub takes the newest.
 }
 
 // The details of a gRPC status, for the failures that a client can act on. A status without them has
@@ -744,92 +476,8 @@ message WriteRegisterRequest {
   uint32 address = 4;
   uint32 data = 5;
 }
-message ReadConfigRequest {
-  Device device = 1;
-  uint32 kind = 2; // 0=ImpactThreshold, 1=SuppressMs
-}
-message ReadConfigReply {
-  uint32 value = 1;
-}
-message WriteConfigRequest {
-  Device device = 1;
-  uint32 kind = 2;
-  uint32 value = 3;
-}
 message FlashSettingsRequest {
   Device device = 1;
-}
-
-message StartPairingRequest {
-  Device device = 1;
-  uint32 timeout_ms = 2;
-}
-message CancelPairingRequest {
-  Device device = 1;
-}
-message ClearBondRequest {
-  Device device = 1;
-}
-
-// A tracker that a dongle is paired with.
-message BondedTracker {
-  bytes address = 1; // BLE address
-  string name = 2; // Empty if it has no name, or the hub doesn't know it.
-}
-
-message Dongle {
-  reserved 5;
-  string id = 1; // USB serial number or unique identifier
-  FirmwareVersion firmware_version = 2;
-  repeated bytes connected_devices = 3; // BLE addresses of connected devices
-  FirmwareVersion protocol_version = 4; // Newest protocol version the dongle speaks.
-  repeated BondedTracker bonded_trackers = 9;
-  // Always empty: the dongle has one protocol, reported in `protocol_version`.
-  FirmwareVersion control_protocol_version = 6 [deprecated = true];
-  DongleState state = 7;
-  optional string firmware_version_string = 8; // Full firmware identity, as Device.firmware_version_string.
-}
-
-enum DongleState {
-  DONGLE_STATE_READY = 0;
-  DONGLE_STATE_UPDATE_REQUIRED = 1; // Firmware predates postcard format generation 1. Nothing is sent to it.
-  DONGLE_STATE_DESKTOP_UPDATE_REQUIRED = 2; // Firmware's minimum supported wire-protocol version exceeds this Desktop build's maximum. Nothing is sent to it.
-  DONGLE_STATE_NO_USB_PERMISSION = 3; // The user may not open it.
-  DONGLE_STATE_USB_IN_USE = 4; // Another program uses it.
-}
-
-message SubscribeDongleListRequest {}
-message DongleListReply {
-  repeated Dongle dongle_list = 1;
-}
-
-message StartDonglePairingRequest {
-  string dongle_id = 1;
-  uint32 timeout_ms = 2;
-}
-message CancelDonglePairingRequest {
-  string dongle_id = 1;
-}
-message ClearDongleBondsRequest {
-  string dongle_id = 1;
-}
-message PairWithDongleRequest {
-  Device device = 1;
-  string dongle_id = 2;
-}
-enum DonglePairing {
-  DONGLE_PAIRING_PAIRED = 0;
-  // Paired, but another host holds the device's Bluetooth link. The device connects to the dongle
-  // once that link ends.
-  DONGLE_PAIRING_CONNECTED_ELSEWHERE = 1;
-  DONGLE_PAIRING_BONDS_FULL = 2; // Not paired: every bond slot of the device is in use.
-}
-message PairWithDongleReply {
-  DonglePairing result = 1;
-}
-message SetDeviceNameRequest {
-  Device device = 1;
-  string name = 2;
 }
 
 message SubscribeEventsRequest {
@@ -844,31 +492,3 @@ message HoldMarkersRequest {
 message EmptyRequest {}
 message EmptyReply {}
 
-message ListBondsRequest {
-  Device device = 1;
-}
-message Bond {
-  bytes bd_addr = 1; // Identity address of the bonded host: 6 bytes, little-endian as on air.
-  bool connected = 2; // This host holds the unit's BLE link now.
-  bool this_computer = 3; // The host is this computer's Bluetooth adapter.
-}
-message ListBondsReply {
-  repeated Bond bonds = 1;
-}
-message RemoveBondRequest {
-  Device device = 1;
-  bytes bd_addr = 2; // 6 bytes, little-endian as on air, as listed by ListBonds.
-}
-message PairSystemBluetoothRequest {
-  Device device = 1;
-  uint32 timeout_ms = 2;
-}
-enum SystemPairingResult {
-  SYSTEM_PAIRING_RESULT_PAIRED = 0;
-  SYSTEM_PAIRING_RESULT_BONDS_FULL = 1; // Every bond slot of the unit is in use; remove one first.
-  SYSTEM_PAIRING_RESULT_TIMEOUT = 2;
-  SYSTEM_PAIRING_RESULT_CANCELLED = 3;
-}
-message PairSystemBluetoothReply {
-  SystemPairingResult result = 1;
-}

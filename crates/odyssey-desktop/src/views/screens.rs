@@ -82,6 +82,7 @@ impl ScreensView {
         let hub = cx.global::<HubHandle>().0.clone();
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         let groups = cx.new(|cx| ScreenGroups::new(hub.clone(), workspace.clone(), cx));
+        let aim = aim::follow_aim(&hub, cx);
         let subscriptions = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&workspace, |_, _, cx| cx.notify()),
@@ -109,7 +110,7 @@ impl ScreensView {
             opened: linked.map(Part::History),
             opened_at: ScrollAnchor::for_handle(scroll.clone()),
             scroll,
-            _aim: aim::follow_aim(cx),
+            _aim: aim,
             _subscriptions: subscriptions,
         }
     }

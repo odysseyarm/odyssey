@@ -1,8 +1,9 @@
 use odyssey_hub_common::device::Device;
+use odyssey_hub_common::dongle::DongleInfo;
 use tokio::sync::{mpsc, watch};
 
 use crate::device_list::{DeviceList, Finder};
-use crate::device_tasks::{self, DeviceTaskMessage, DongleInfo, DongleTaskMessage};
+use crate::device_tasks::{self, DeviceTaskMessage, DongleTaskMessage};
 use crate::dongle_list::DongleList;
 
 /// Applies what the device tasks report to the shared device and dongle lists,

@@ -404,7 +404,7 @@ impl HomeView {
     pub(super) fn tracker_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let selected = self.workspace.read(cx).selected_device;
         let hub = self.hub.read(cx);
-        let hub_connected = hub.client.is_some();
+        let hub_connected = hub.service.is_some();
         let selected_offline =
             selected.filter(|uuid| !hub.devices.iter().any(|device| device.uuid == *uuid));
 
@@ -529,7 +529,7 @@ impl HomeView {
         p: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let hub_connected = self.hub.read(cx).client.is_some();
+        let hub_connected = self.hub.read(cx).service.is_some();
         let tracker_status = TrackerStatus::of(device, hub_connected);
         let groups = self.screen_groups.read(cx);
         let place = groups

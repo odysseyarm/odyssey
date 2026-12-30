@@ -19,9 +19,8 @@ use super::session::{LiveSession, SessionEvent};
 use crate::components::scroll::scroll_area;
 use crate::components::ui::{ButtonKind, button};
 use crate::hub::HubHandle;
-use crate::runtime;
 use crate::theme::PALETTE;
-use crate::window_visibility::keep_title_bar_dark;
+use crate::{runtime, title_bar};
 
 const MAX_FPS: u8 = 15;
 const CAMERA_OPTIONS: [&str; 2] = ["Near-field camera", "Wide-field camera"];
@@ -106,7 +105,7 @@ impl ImageDialog {
             )
         });
         let subscriptions = vec![
-            keep_title_bar_dark(window),
+            title_bar::keep_dark(window),
             cx.subscribe_in(
                 &camera_select,
                 window,
@@ -267,9 +266,9 @@ impl ImageDialog {
             });
         }
         self.running = true;
-        let client = cx.global::<HubHandle>().0.read(cx).client();
+        let service = cx.global::<HubHandle>().0.read(cx).service();
         self.session = Some(LiveSession::start(
-            client,
+            service,
             self.device.clone(),
             self.camera,
             self.fps,
@@ -298,13 +297,13 @@ impl ImageDialog {
         "Restarting the tracker…".clone_into(&mut self.status);
         cx.notify();
         let device = self.device.clone();
-        let client = cx.global::<HubHandle>().0.read(cx).client();
+        let service = cx.global::<HubHandle>().0.read(cx).service();
         cx.spawn(async move |this, cx| {
             let result = runtime::spawn(async move {
-                match client {
-                    Some(client) => client
-                        .device(device)
-                        .reboot_device()
+                match service {
+                    Some(service) => service
+                        .device(device.uuid)
+                        .reboot()
                         .await
                         .map_err(|cause| cause.to_string()),
                     None => Err("Odyssey isn't ready yet".to_owned()),

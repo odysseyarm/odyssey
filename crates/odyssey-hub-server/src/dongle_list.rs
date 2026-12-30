@@ -2,11 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use odyssey_hub_common::accessory::AccessoryProblem;
+use odyssey_hub_common::dongle::DongleInfo;
 use odyssey_protocol::control::ble_address;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
-use crate::device_tasks::{AccessoryReply, DongleInfo, DongleTaskMessage};
+use crate::device_tasks::{AccessoryReply, DongleTaskMessage};
 
 /// Why a dongle accessory request failed.
 #[derive(Debug, thiserror::Error)]
@@ -214,8 +215,9 @@ impl DongleList {
 
 #[cfg(test)]
 mod tests {
+    use odyssey_hub_common::dongle::BondedTracker;
+
     use super::*;
-    use crate::device_tasks::BondedTracker;
 
     fn dongle(id: &str, connected: usize) -> DongleInfo {
         DongleInfo {
@@ -225,7 +227,7 @@ mod tests {
             firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
             connected_devices: vec![[0; 6]; connected],
             bonded_trackers: Vec::new(),
-            state: crate::device_tasks::DongleState::Ready,
+            state: odyssey_hub_common::dongle::DongleState::Ready,
         }
     }
 
@@ -233,7 +235,7 @@ mod tests {
     fn update_never_adds_and_upsert_replaces() {
         let list = DongleList::default();
         list.update(dongle("a", 1));
-        assert!(list.snapshot().is_empty());
+        assert_eq!(list.snapshot(), []);
 
         let (commands, _received) = mpsc::channel(1);
         list.upsert(dongle("a", 1), commands.clone());

@@ -7,23 +7,16 @@ use interprocess::local_socket::{
     GenericFilePath, GenericNamespaced, Name, NameType as _, ToFsName as _, ToNsName as _,
 };
 use odyssey_hub_common as common;
-use odyssey_hub_common::accessory::MarkerUpdateStep;
-use odyssey_hub_common::config::{
-    ExposureMode, ScreenExposurePreset, ScreenGroupChange, ScreenGroupId, ScreenId,
-};
-use odyssey_hub_common::screens::{ScreenGroupChanged, ScreenGroupList, TrackerScreens};
+use odyssey_hub_common::config::ScreenId;
 /// Re-exported by this client since: Unreleased.
 pub use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_hub_server_interface as proto;
 use odyssey_hub_server_interface::internal_client::InternalClient;
 use odyssey_hub_server_interface::service_client::ServiceClient;
-/// Re-exported by this client since: Unreleased.
-pub use odyssey_hub_server_interface::{DonglePairing, SystemPairingResult};
 use odyssey_hub_server_interface::{SOCKET_NAME, SOCKET_PATH};
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
-pub use crate::dongle::{BondedTracker, DongleInfo, DongleState};
 pub use crate::error::{ClientError, FailureReason, RpcError};
 
 /// Connection to the hub's local gRPC socket.
@@ -46,7 +39,6 @@ pub struct Client {
 #[derive(Clone, Debug)]
 pub struct DeviceClient {
     rpc: ServiceClient<Channel>,
-    internal: InternalClient<Channel>,
     device: proto::Device,
 }
 
@@ -64,19 +56,6 @@ impl MarkerHold {
     pub async fn ended(&mut self) {
         while let Ok(Some(_)) = self.0.message().await {}
     }
-}
-
-/// One stored BLE bond of a unit.
-///
-/// Since: Unreleased.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Bond {
-    /// Identity address of the bonded host, in little-endian order as sent over the air.
-    pub bd_addr: [u8; 6],
-    /// Whether this host currently holds the unit's BLE link.
-    pub connected: bool,
-    /// Whether the bonded host is the Bluetooth adapter of the computer running the hub.
-    pub this_computer: bool,
 }
 
 #[cfg(not(windows))]
@@ -138,31 +117,6 @@ fn event_stream(
     }))
 }
 
-/// Image frames whose device lease is renewed from `poll_next`, so renewals stop
-/// when the consumer stops polling, not merely when the process exits.
-struct LeasedImages<S> {
-    frames: S,
-    renewals: futures::channel::mpsc::Sender<proto::StreamImagesRequest>,
-    interval: tokio::time::Interval,
-}
-
-impl<S: futures::Stream + Unpin> futures::Stream for LeasedImages<S> {
-    type Item = S::Item;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<S::Item>> {
-        while self.interval.poll_tick(cx).is_ready() {
-            // Full means a renewal is already queued.
-            let _ = self
-                .renewals
-                .try_send(proto::StreamImagesRequest::default());
-        }
-        self.frames.poll_next_unpin(cx)
-    }
-}
-
 impl Client {
     /// Connects to the hub on this machine.
     ///
@@ -210,7 +164,6 @@ impl Client {
     pub fn device(&self, device: common::device::Device) -> DeviceClient {
         DeviceClient {
             rpc: self.rpc.clone(),
-            internal: self.internal.clone(),
             device: device.into(),
         }
     }
@@ -359,169 +312,6 @@ impl Client {
         }))
     }
 
-    /// Streams every screen group and calibrated screen, once at the start and again after every
-    /// change. Unlike [`DeviceClient::subscribe_tracker_screens`], it needs no tracker.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the subscription request fails.
-    ///
-    /// Since: Unreleased.
-    pub async fn subscribe_screen_group_list(
-        &self,
-    ) -> Result<
-        impl futures::Stream<Item = Result<ScreenGroupList, RpcError>> + Unpin + use<>,
-        RpcError,
-    > {
-        let stream = self
-            .internal
-            .clone()
-            .subscribe_screen_group_list(proto::EmptyRequest {})
-            .await?
-            .into_inner();
-        Ok(stream.map(|item| {
-            item.map_err(RpcError::from)
-                .and_then(|reply| reply.try_into().map_err(invalid_reply))
-        }))
-    }
-
-    /// Moves every tracker to `group`, connected or not. New trackers start there too.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the group doesn't exist or has no screen, or the hub can't save the
-    /// groups. The reply says when a connected tracker didn't follow.
-    ///
-    /// Since: Unreleased.
-    pub async fn move_all_trackers(
-        &self,
-        group: ScreenGroupId,
-    ) -> Result<ScreenGroupChanged, RpcError> {
-        let reply = self
-            .internal
-            .clone()
-            .move_all_trackers(proto::MoveAllTrackersRequest {
-                group: group.into(),
-            })
-            .await?;
-        Ok(reply.into_inner().into())
-    }
-
-    /// Sets the exposure and gain of every tracker that takes them from this group, now or when it
-    /// next connects.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the group doesn't exist, the values are out of range, the hub can't
-    /// save the groups, or a connected tracker didn't change.
-    ///
-    /// Since: Unreleased.
-    pub async fn set_group_exposure(
-        &self,
-        group: ScreenGroupId,
-        preset: ScreenExposurePreset,
-    ) -> Result<(), RpcError> {
-        self.internal
-            .clone()
-            .set_group_exposure(proto::SetGroupExposureRequest {
-                group: group.into(),
-                preset: Some(preset.into()),
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Moves some trackers to a screen group. The others stay, and none has to be connected.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `trackers` is empty, the group doesn't exist or has no screen, or the
-    /// hub can't save the groups. The reply says when a connected tracker didn't follow.
-    ///
-    /// Since: Unreleased.
-    pub async fn move_trackers(
-        &self,
-        trackers: &[[u8; 6]],
-        group: ScreenGroupId,
-    ) -> Result<ScreenGroupChanged, RpcError> {
-        let reply = self
-            .internal
-            .clone()
-            .move_trackers(proto::MoveTrackersRequest {
-                trackers: trackers.iter().map(|uuid| uuid.to_vec()).collect(),
-                group: group.into(),
-            })
-            .await?;
-        Ok(reply.into_inner().into())
-    }
-
-    /// Has some trackers use only `screens`, connected or not. With no screens, they use every
-    /// screen of their group again.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `trackers` is empty, a screen isn't calibrated, a tracker can't use the
-    /// screens together, or the hub can't save the groups. The reply says when a connected tracker
-    /// didn't follow.
-    ///
-    /// Since: Unreleased.
-    pub async fn choose_screens(
-        &self,
-        trackers: &[[u8; 6]],
-        screens: &[ScreenId],
-    ) -> Result<ScreenGroupChanged, RpcError> {
-        let reply = self
-            .internal
-            .clone()
-            .choose_screens(proto::ChooseScreensRequest {
-                trackers: trackers.iter().map(|uuid| uuid.to_vec()).collect(),
-                screen_ids: screens.iter().copied().map(u32::from).collect(),
-            })
-            .await?;
-        Ok(reply.into_inner().into())
-    }
-
-    /// Lets the hub decide again where the screens of a group go that someone made. Its trackers
-    /// stay on its first screen.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if nobody made the group, it is gone, or the hub can't save the groups.
-    ///
-    /// Since: Unreleased.
-    pub async fn remove_screen_group(
-        &self,
-        id: ScreenGroupId,
-    ) -> Result<ScreenGroupChanged, RpcError> {
-        let reply = self
-            .internal
-            .clone()
-            .remove_screen_group(proto::RemoveScreenGroupRequest { id: id.into() })
-            .await?;
-        Ok(reply.into_inner().into())
-    }
-
-    /// Undoes a change to the screen groups. `change` comes from the reply to it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if it isn't the last change, a screen or tracker moved since, the hub can't
-    /// save the groups, or a connected tracker didn't follow.
-    ///
-    /// Since: Unreleased.
-    pub async fn undo_screen_group_change(
-        &self,
-        change: ScreenGroupChange,
-    ) -> Result<(), RpcError> {
-        self.internal
-            .clone()
-            .undo_screen_group_change(proto::UndoScreenGroupChangeRequest {
-                change: change.into(),
-            })
-            .await?;
-        Ok(())
-    }
-
     /// Enrolls the accessory securely on the selected radio, then saves it. One that is paired
     /// again keeps what it belongs to.
     ///
@@ -555,31 +345,6 @@ impl Client {
             .reset_marker_mode(proto::ResetMarkerModeRequest::from(address))
             .await?;
         Ok(())
-    }
-    /// Updates a configured marker board over its selected Bluetooth radio. The stream ends with
-    /// [`MarkerUpdateStep::Installed`], [`MarkerUpdateStep::AlreadyCurrent`] or an error. The
-    /// update goes on when the stream is dropped.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the request fails, for example because the board isn't paired.
-    pub async fn update_marker_ota(
-        &self,
-        address: [u8; 6],
-        desktop_version: &str,
-    ) -> Result<impl futures::Stream<Item = Result<MarkerUpdateStep, RpcError>> + use<>, ClientError>
-    {
-        let request = proto::MarkerOtaRequest::from((address, desktop_version.to_owned()));
-        let steps = self
-            .internal
-            .clone()
-            .update_marker_ota(request)
-            .await?
-            .into_inner();
-        Ok(steps.map(|step| {
-            step.map_err(RpcError::from)
-                .and_then(|step| step.try_into().map_err(invalid_reply))
-        }))
     }
 
     /// Streams hub events and requests marker illumination until this stream is dropped.
@@ -796,167 +561,9 @@ impl Client {
             .await?;
         Ok(())
     }
-
-    /// Streams the dongle list, once at the start and again after every change.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the subscription request fails.
-    ///
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-    pub async fn subscribe_dongle_list(
-        &self,
-    ) -> Result<impl futures::Stream<Item = Result<Vec<DongleInfo>, RpcError>> + use<>, ClientError>
-    {
-        let stream = self
-            .internal
-            .clone()
-            .subscribe_dongle_list(proto::SubscribeDongleListRequest {})
-            .await?
-            .into_inner();
-
-        Ok(stream.map(|item| {
-            item.map_err(RpcError::from).and_then(|reply| {
-                reply
-                    .dongle_list
-                    .into_iter()
-                    .map(DongleInfo::try_from)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(invalid_reply)
-            })
-        }))
-    }
-
-    /// Puts dongle `dongle_id` in pairing mode for `timeout_ms` milliseconds.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-    pub async fn start_dongle_pairing(
-        &self,
-        dongle_id: String,
-        timeout_ms: u32,
-    ) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .start_dongle_pairing(proto::StartDonglePairingRequest {
-                dongle_id,
-                timeout_ms,
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Cancels pairing mode on dongle `dongle_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-    pub async fn cancel_dongle_pairing(&self, dongle_id: String) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .cancel_dongle_pairing(proto::CancelDonglePairingRequest { dongle_id })
-            .await?;
-        Ok(())
-    }
-
-    /// Removes every bond stored on dongle `dongle_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-    pub async fn clear_dongle_bonds(&self, dongle_id: String) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .clear_dongle_bonds(proto::ClearDongleBondsRequest { dongle_id })
-            .await?;
-        Ok(())
-    }
 }
 
 impl DeviceClient {
-    /// Streams one USB camera in native image coordinates.
-    ///
-    /// Acquisition and backpressure can lower the requested FPS. Image-only firmware
-    /// supplies no object samples and pauses optical tracking. Only one consumer can
-    /// own a physical unit at a time. Dropping this stream ends capture.
-    /// Polling the stream renews the device's capture lease. A consumer that stops
-    /// polling for [`IMAGE_LEASE_TIMEOUT_MS`](odyssey_protocol::image::IMAGE_LEASE_TIMEOUT_MS)
-    /// loses the session. Modern devices then restore tracking on their own, while legacy
-    /// devices must be rebooted or reconnected.
-    /// Frames never appear in the general event stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails to start the image stream.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the newly created renewal channel cannot accept its first request.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    pub async fn stream_images(
-        &self,
-        config: odyssey_protocol::image::ImageStreamConfig,
-    ) -> Result<
-        impl futures::Stream<Item = Result<odyssey_protocol::image::ImageFrame, RpcError>>
-        + Unpin
-        + Send
-        + use<>,
-        ClientError,
-    > {
-        let (mut renewals, requests) = futures::channel::mpsc::channel(1);
-        renewals
-            .try_send(proto::StreamImagesRequest {
-                device: Some(self.device.clone()),
-                camera: proto::camera_to_wire(config.camera),
-                fps: config.fps.into(),
-            })
-            .expect("a new channel has room for its first message");
-        let stream = self
-            .internal
-            .clone()
-            .stream_images(requests)
-            .await?
-            .into_inner();
-        let mut interval = tokio::time::interval(std::time::Duration::from_millis(
-            odyssey_protocol::image::IMAGE_LEASE_RENEW_INTERVAL_MS,
-        ));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        Ok(LeasedImages {
-            frames: stream.map(|item| {
-                item.map_err(RpcError::from)
-                    .and_then(|frame| frame.try_into().map_err(invalid_reply))
-            }),
-            renewals,
-            interval,
-        })
-    }
-
-    /// Requests a reset over the current USB control endpoint.
-    ///
-    /// An acknowledgement does not confirm that the device recovered. Wait for a new
-    /// connection and tracking reports.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    pub async fn reboot_device(&self) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .reboot_device(self.device.clone())
-            .await?;
-        Ok(())
-    }
-
     /// Sends `data` to the device under vendor tag `tag`.
     ///
     /// # Errors
@@ -972,64 +579,6 @@ impl DeviceClient {
                 device: Some(self.device.clone()),
                 tag: tag.into(),
                 data,
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Sends one acknowledged OTA frame through the device's selected packet link
-    /// and returns its raw status reply, for `odyssey_protocol::ota::Status::decode`.
-    ///
-    /// ATS Lite radio OTA runs `odyssey_hub_server::firmware::ota::send` over this call.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the device transport or OTA RPC fails.
-    ///
-    /// Since: Unreleased.
-    pub async fn exchange_ota(
-        &self,
-        frame: Vec<u8>,
-    ) -> Result<[u8; odyssey_protocol::ota::STATUS_LEN], ClientError> {
-        let reply = self
-            .internal
-            .clone()
-            .exchange_ota(proto::ExchangeOtaRequest {
-                device: Some(self.device.clone()),
-                data: frame,
-            })
-            .await?
-            .into_inner();
-        Ok(reply
-            .data
-            .try_into()
-            .map_err(|_wrong_length| invalid_reply("OTA status has invalid length"))?)
-    }
-
-    /// Writes one nRF DFU data object of a USB tracker's image. `crc` covers the image from
-    /// its first byte through this object. `total` is the image size sent in `Begin`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the object is out of bounds, the tracker lacks nRF DFU, a receipt
-    /// does not match, or the hub RPC fails.
-    ///
-    /// Since: Unreleased.
-    pub async fn write_ota_object(
-        &self,
-        total: u32,
-        offset: u32,
-        bytes: Vec<u8>,
-        crc: u32,
-    ) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .write_ota_object(proto::WriteOtaObjectRequest {
-                device: Some(self.device.clone()),
-                total,
-                offset,
-                bytes,
-                crc,
             })
             .await?;
         Ok(())
@@ -1086,209 +635,6 @@ impl DeviceClient {
         Ok(())
     }
 
-    /// Reads one configuration value from the device.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails or the config value in the reply does not fit in
-    /// a `u8`.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    pub async fn read_config(&self, kind: u8) -> Result<u8, ClientError> {
-        let reply = self
-            .internal
-            .clone()
-            .read_config(proto::ReadConfigRequest {
-                device: Some(self.device.clone()),
-                kind: u32::from(kind),
-            })
-            .await?
-            .into_inner();
-        Ok(u8::try_from(reply.value)
-            .map_err(|_conversion_error| invalid_reply("config reply exceeds u8"))?)
-    }
-
-    /// Writes one configuration value to the device.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    pub async fn write_config(&self, kind: u8, value: u8) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .write_config(proto::WriteConfigRequest {
-                device: Some(self.device.clone()),
-                kind: u32::from(kind),
-                value: u32::from(value),
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Puts the device in pairing mode for `timeout_ms` milliseconds.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    pub async fn start_pairing(&self, timeout_ms: u32) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .start_pairing(proto::StartPairingRequest {
-                device: Some(self.device.clone()),
-                timeout_ms,
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Cancels pairing mode on the device.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    pub async fn cancel_pairing(&self) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .cancel_pairing(proto::CancelPairingRequest {
-                device: Some(self.device.clone()),
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Removes every bond stored on the device.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    pub async fn clear_bond(&self) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .clear_bond(proto::ClearBondRequest {
-                device: Some(self.device.clone()),
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Lists the unit's stored BLE bonds.
-    ///
-    /// Requires a USB control link and a unit that supports bond management.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails, including when the unit does not support bond
-    /// management.
-    ///
-    /// Since: Unreleased.
-    pub async fn list_bonds(&self) -> Result<Vec<Bond>, ClientError> {
-        let reply = self
-            .internal
-            .clone()
-            .list_bonds(proto::ListBondsRequest {
-                device: Some(self.device.clone()),
-            })
-            .await?
-            .into_inner();
-        Ok(reply
-            .bonds
-            .into_iter()
-            .map(|bond| {
-                Ok(Bond {
-                    bd_addr: bond.bd_addr.try_into().map_err(|_wrong_length| {
-                        invalid_reply("bond address has invalid length")
-                    })?,
-                    connected: bond.connected,
-                    this_computer: bond.this_computer,
-                })
-            })
-            .collect::<Result<_, RpcError>>()?)
-    }
-
-    /// Removes the bond with identity address `bd_addr`, as listed by
-    /// [`Self::list_bonds`].
-    ///
-    /// Has the same requirements as that method.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails, the unit has no such bond, or the
-    /// unit does not support bond management.
-    ///
-    /// Since: Unreleased.
-    pub async fn remove_bond(&self, bd_addr: [u8; 6]) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .remove_bond(proto::RemoveBondRequest {
-                device: Some(self.device.clone()),
-                bd_addr: bd_addr.to_vec(),
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Pairs the unit with dongle `dongle_id`. Both have to be plugged into the computer running
-    /// the hub.
-    ///
-    /// It takes no pairing mode, and is done when this returns. The dongle forgets the unit it
-    /// had, and connects to this one as soon as it is in range. The dongle list then says that it
-    /// is connected. A unit with no free bond slot comes back as the result.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails or the unit isn't connected over USB.
-    ///
-    /// Since: Unreleased.
-    pub async fn pair_with_dongle(&self, dongle_id: String) -> Result<DonglePairing, ClientError> {
-        let reply = self
-            .internal
-            .clone()
-            .pair_with_dongle(proto::PairWithDongleRequest {
-                device: Some(self.device.clone()),
-                dongle_id,
-            })
-            .await?
-            .into_inner();
-        Ok(DonglePairing::try_from(reply.result)
-            .map_err(|_unknown| invalid_reply("unknown dongle pairing result"))?)
-    }
-
-    /// Puts the unit in pairing mode and pairs this computer's Bluetooth adapter with
-    /// it.
-    ///
-    /// Returns when pairing has finished, so a refusal, such as from a unit with no
-    /// free bond slot, comes back as the result rather than as an error.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails or the adapter could not pair.
-    ///
-    /// Since: Unreleased.
-    pub async fn pair_system_bluetooth(
-        &self,
-        timeout_ms: u32,
-    ) -> Result<SystemPairingResult, ClientError> {
-        let reply = self
-            .internal
-            .clone()
-            .pair_system_bluetooth(proto::PairSystemBluetoothRequest {
-                device: Some(self.device.clone()),
-                timeout_ms,
-            })
-            .await?
-            .into_inner();
-        Ok(SystemPairingResult::try_from(reply.result)
-            .map_err(|_unknown| invalid_reply("unknown system pairing result"))?)
-    }
-
     /// Saves the device's current settings to its flash memory.
     ///
     /// # Errors
@@ -1320,176 +666,37 @@ impl DeviceClient {
         Ok(reply.into_inner().into())
     }
 
-    /// Whether the tracker's experimental auto exposure is on.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error on firmware without auto exposure or when the tracker can't be read.
-    ///
-    /// Since: Unreleased.
-    pub async fn auto_exposure(&self) -> Result<bool, RpcError> {
-        Ok(self
-            .internal
-            .clone()
-            .get_auto_exposure(self.device.clone())
-            .await?
-            .into_inner()
-            .enabled)
-    }
-
-    /// Streams the screens this tracker uses, which of them its camera has seen, and where it takes
-    /// its exposure from. Sends the state at once, and again when it changes for this tracker.
-    ///
-    /// Open one for each tracker that you show. It names the tracker's group by its id, and
-    /// [`Client::subscribe_screen_group_list`] describes the groups once for all of them.
-    ///
-    /// # Errors
-    ///
-    /// Returns an RPC error if the subscription cannot open or is interrupted.
-    ///
-    /// Since: Unreleased.
-    pub async fn subscribe_tracker_screens(
-        &self,
-    ) -> Result<
-        impl futures::Stream<Item = Result<TrackerScreens, RpcError>> + Unpin + use<>,
-        RpcError,
-    > {
-        let stream = self
-            .internal
-            .clone()
-            .subscribe_tracker_screens(self.device.clone())
-            .await?
-            .into_inner();
-        Ok(stream.map(|item| {
-            item.map_err(RpcError::from)
-                .and_then(|reply| reply.try_into().map_err(invalid_reply))
-        }))
-    }
-
-    /// Checks this tracker's screens again from the start, and retries its group's exposure if
-    /// that failed.
-    ///
-    /// # Errors
-    ///
-    /// Returns an RPC error if the tracker can't take its group's exposure.
-    ///
-    /// Since: Unreleased.
-    pub async fn check_screens(&self) -> Result<(), RpcError> {
-        self.internal
-            .clone()
-            .check_screens(self.device.clone())
-            .await?;
-        Ok(())
-    }
-
-    /// Gives this tracker an exposure and gain of its own, whatever its group uses.
-    ///
-    /// # Errors
-    ///
-    /// Returns an RPC error if the values are out of range, or the tracker refuses them.
-    ///
-    /// Since: Unreleased.
-    pub async fn set_tracker_exposure(&self, preset: ScreenExposurePreset) -> Result<(), RpcError> {
-        self.internal
-            .clone()
-            .set_tracker_exposure(proto::SetTrackerExposureRequest {
-                device: Some(self.device.clone()),
-                preset: Some(preset.into()),
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Chooses where this tracker takes its exposure and gain from: the active screen group,
-    /// auto exposure, or the tracker's own settings. The hub saves the choice for the tracker.
-    ///
-    /// # Errors
-    ///
-    /// Returns an RPC error if the tracker refuses, such as during a calibration.
-    ///
-    /// Since: Unreleased.
-    pub async fn set_exposure_mode(&self, mode: ExposureMode) -> Result<(), RpcError> {
-        self.internal
-            .clone()
-            .set_exposure_mode(proto::SetExposureModeRequest {
-                device: Some(self.device.clone()),
-                mode: proto::ExposureMode::from(mode).into(),
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Returns the live sight origin in meters, or `None` while the hub assumes the default.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Unreleased.
-    pub async fn sight_offset(&self) -> Result<Option<[f32; 2]>, RpcError> {
-        let reply = self
-            .internal
-            .clone()
-            .get_sight_offset(self.device.clone())
-            .await?
-            .into_inner();
-        Ok(reply.origin_m.map(|p| [p.x, p.y]))
-    }
-
-    /// Aims at `target` without replacing the tracker's fitted sight origin.
-    ///
-    /// Every client also gets a `ZeroResult` event.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Unreleased.
-    pub async fn rezero(
-        &self,
-        target: proto::Vector2,
-        tracking_event: Option<common::events::TrackingEvent>,
-    ) -> Result<ZeroOutcome, ClientError> {
-        let reply = self
-            .internal
-            .clone()
-            .rezero(proto::ZeroRequest {
-                device: Some(self.device.clone()),
-                translation: None,
-                target: Some(target),
-                tracking_event: tracking_event.map(Into::into),
-            })
-            .await?;
-        Ok(reply.into_inner().into())
-    }
-
     /// Zeroes the device so that its aimpoint lands on `target`.
     ///
-    /// `translation` is where the sight line starts relative to the tracker, in meters. With
-    /// `tracking_event`, the hub uses that event's pose. With `None`, it uses the device's current
-    /// tracking. Every client also gets a `ZeroResult` event.
+    /// `translation` is where the sight line starts relative to the tracker, in meters. With `None`,
+    /// the device keeps its sight offset, which the user may have measured.
+    ///
+    /// With `tracking_event`, the hub uses that event's pose. With `None`, it uses the device's
+    /// current tracking. Every client also gets a `ZeroResult` event.
     ///
     /// # Errors
     ///
-    /// Returns an error if the hub RPC fails.
+    /// Returns an error if the hub RPC fails. Odyssey Desktop 0.7.5 and older can't keep the sight
+    /// offset, and fail a call without `translation` with [`FailureReason::HubTooOld`].
     ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn zero(
         &self,
-        translation: proto::Vector3,
+        translation: Option<proto::Vector3>,
         target: proto::Vector2,
         tracking_event: Option<common::events::TrackingEvent>,
     ) -> Result<ZeroOutcome, ClientError> {
-        let reply = self
-            .rpc
-            .clone()
-            .zero(proto::ZeroRequest {
-                device: Some(self.device.clone()),
-                translation: Some(translation),
-                target: Some(target),
-                tracking_event: tracking_event.map(Into::into),
-            })
-            .await?;
+        let request = proto::ZeroRequest {
+            device: Some(self.device.clone()),
+            translation,
+            target: Some(target),
+            tracking_event: tracking_event.map(Into::into),
+        };
+        let answer = self.rpc.clone().zero(request).await;
+        let reply = answer.map_err(|status| match translation {
+            Some(_) => RpcError::from(status),
+            None => RpcError::without_sight_offset(status),
+        })?;
         Ok(reply.into_inner().into())
     }
 
@@ -1519,22 +726,6 @@ impl DeviceClient {
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn clear_zero(&self) -> Result<ZeroOutcome, ClientError> {
         let reply = self.rpc.clone().clear_zero(self.device.clone()).await?;
-        Ok(reply.into_inner().into())
-    }
-
-    /// Puts back the zero that the last [`reset_zero`](Self::reset_zero) or
-    /// [`clear_zero`](Self::clear_zero) replaced.
-    ///
-    /// Every client also gets a `ZeroResult` event.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Unreleased.
-    pub async fn undo_zero_change(&self) -> Result<ZeroOutcome, ClientError> {
-        let mut internal = self.internal.clone();
-        let reply = internal.undo_zero_change(self.device.clone()).await?;
         Ok(reply.into_inner().into())
     }
 
@@ -1631,24 +822,6 @@ impl DeviceClient {
         self.rpc
             .clone()
             .save_shot_delay(self.device.clone())
-            .await?;
-        Ok(())
-    }
-
-    /// Renames the device. The device stores the name and advertises it over Bluetooth.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub RPC fails.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    pub async fn set_device_name(&self, name: String) -> Result<(), ClientError> {
-        self.internal
-            .clone()
-            .set_device_name(proto::SetDeviceNameRequest {
-                device: Some(self.device.clone()),
-                name,
-            })
             .await?;
         Ok(())
     }

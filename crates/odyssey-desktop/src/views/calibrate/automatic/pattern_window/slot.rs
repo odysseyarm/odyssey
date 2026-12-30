@@ -115,7 +115,7 @@ impl<V: 'static> PatternSlot<V> {
         let host = self.host;
         // Deferred: this may run inside an update of the host window.
         cx.defer(move |cx| {
-            let _ = host.update(cx, |_, window, _| crate::window_visibility::raise(window));
+            let _ = host.update(cx, |_, window, _| window.activate_window());
         });
     }
 }
