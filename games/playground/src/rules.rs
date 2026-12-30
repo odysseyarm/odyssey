@@ -8,6 +8,7 @@ use crate::dice::Dice;
 use crate::optics::{self, Path, Shape};
 use crate::plates::{self, Plate, Sight};
 use crate::players::{LATEST, Shooter};
+use crate::roster::Roster;
 
 pub(crate) const ROUND_SECONDS: f32 = 60.0;
 const COUNTDOWN: f32 = 3.0;
@@ -191,7 +192,7 @@ pub(crate) struct Score {
 }
 
 impl Score {
-    const fn new(shooter: Shooter) -> Self {
+    pub(crate) const fn new(shooter: Shooter) -> Self {
         Self {
             shooter,
             points: 0,
@@ -202,16 +203,6 @@ impl Score {
             streak: 0,
             best_streak: 0,
         }
-    }
-
-    /// The score of a player, which starts with their first shot.
-    pub(crate) fn of(scores: &mut Vec<Self>, shooter: Shooter) -> &mut Self {
-        let index = scores.iter().position(|score| score.shooter == shooter);
-        let index = index.unwrap_or_else(|| {
-            scores.push(Self::new(shooter));
-            scores.len() - 1
-        });
-        &mut scores[index]
     }
 
     /// Counts a shot. One without points is a miss, which ends the streak.
@@ -240,18 +231,13 @@ impl Score {
 #[derive(Resource, Debug, Clone)]
 pub(crate) struct Round {
     mode: Mode,
-    /// The players of Steady, in the order of their numbers.
-    seats: Vec<Shooter>,
-    /// The players who can shoot now.
-    present: Vec<Shooter>,
+    pub(crate) roster: Roster,
     plates: Vec<Plate>,
     last_shot: f32,
     /// When the round took its last shot. What was fired before that still counts.
     over: Option<f32>,
     /// Seconds since play started. Negative during the countdown.
     pub(crate) clock: f32,
-    /// Scores in the order of the first shots.
-    pub(crate) scores: Vec<Score>,
     targets: Vec<Target>,
     gone: Vec<Gone>,
     pub(crate) rules: Rules,
@@ -284,13 +270,11 @@ impl Round {
     pub(crate) fn new(mode: Mode, seed: u32, rules: Rules) -> Self {
         Self {
             mode,
-            seats: Vec::new(),
-            present: Vec::new(),
+            roster: Roster::default(),
             plates: Vec::new(),
             last_shot: 0.0,
             over: None,
             clock: -COUNTDOWN,
-            scores: Vec::new(),
             targets: Vec::new(),
             gone: Vec::new(),
             rules,
@@ -321,67 +305,47 @@ impl Round {
     /// keep their size, so someone who joins later shares one.
     pub(crate) fn seat(
         &mut self,
-        present: Vec<Shooter>,
+        present: &[Shooter],
         aspect: f32,
         sight: Option<Sight>,
     ) -> Vec<Event> {
         let mut events = Vec::new();
-        if self.mode == Mode::Skim {
-            self.present = present;
-            return events;
-        }
-        if (self.scores.is_empty() || self.seats.is_empty()) && self.seats != present {
+        let open = self.roster.scores().is_empty() || self.plates.is_empty();
+        if self.mode == Mode::Steady && open && self.roster.present() != present {
+            // The numbers follow the plates.
+            self.roster = Roster::default();
             self.last_shot = self.last_shot.max(self.clock);
             events.extend(self.targets.drain(..).map(Event::Left));
-            self.plates = plates::arrange(&present, aspect, sight);
-            self.seats.clone_from(&present);
+            self.plates = plates::arrange(present, aspect, sight);
             for slot in 0..self.plates.len() {
                 let Plate { center, radius, .. } = self.plates[slot];
                 let target = self.put(Kind::Plate, slot, center, radius, f32::INFINITY);
                 events.push(Event::Appeared(target));
             }
         }
-        for player in &present {
-            if !self.seats.contains(player) {
-                self.seats.push(*player);
-                if let Some(plate) = self.plates.iter_mut().min_by_key(|p| p.owners.len()) {
-                    plate.owners.push(*player);
-                }
+        self.roster.join(present);
+        for player in present {
+            let seated = |plate: &Plate| plate.owners.contains(player);
+            if !self.plates.iter().any(seated)
+                && let Some(plate) = self.plates.iter_mut().min_by_key(|p| p.owners.len())
+            {
+                plate.owners.push(*player);
             }
         }
-        self.present = present;
         events
-    }
-
-    /// Whether a player with a seat is here or has shot. A tracker that drops out for a moment
-    /// comes back to its score, and one that left without a shot was never in the round.
-    fn takes_part(&self, player: Shooter) -> bool {
-        self.present.contains(&player) || self.shots(player) > 0
-    }
-
-    fn players(&self) -> impl Iterator<Item = Shooter> {
-        let seats = self.seats.iter().copied();
-        seats.filter(|player| self.takes_part(*player))
     }
 
     /// The plates, with the owners who take part.
     pub(crate) fn plates(&self) -> Vec<Plate> {
         let mut plates = self.plates.clone();
         for plate in &mut plates {
-            plate.owners.retain(|owner| self.takes_part(*owner));
+            plate.owners.retain(|owner| self.roster.takes_part(*owner));
         }
         plates
     }
 
-    /// Tells players apart when there are several.
-    pub(crate) fn number(&self, shooter: Shooter) -> Option<usize> {
-        let seat = self.seats.iter().position(|seat| *seat == shooter)?;
-        (self.players().count() > 1).then_some(seat + 1)
-    }
-
     pub(crate) fn shots(&self, shooter: Shooter) -> u32 {
-        let score = self.scores.iter().find(|score| score.shooter == shooter);
-        score.map_or(0, |score| score.shots)
+        self.roster.score_of(shooter).map_or(0, |score| score.shots)
     }
 
     /// Seconds until Steady ends because nobody shoots, once that is close.
@@ -393,11 +357,12 @@ impl Round {
 
     /// The players with the most points, once a Steady round with several players is decided.
     pub(crate) fn winners(&self) -> Vec<Shooter> {
-        if self.over.is_none() || self.players().count() < 2 {
+        if self.over.is_none() || self.roster.players().count() < 2 {
             return Vec::new();
         }
-        let best = self.scores.iter().map(|score| score.points).max();
-        self.scores
+        let scores = self.roster.scores();
+        let best = scores.iter().map(|score| score.points).max();
+        scores
             .iter()
             .filter(|score| score.points > 0 && Some(score.points) == best)
             .map(|score| score.shooter)
@@ -405,17 +370,10 @@ impl Round {
     }
 
     fn decide(&mut self) {
-        let done = !self.scores.is_empty()
-            && self
-                .players()
-                .all(|player| self.shots(player) >= STEADY_SHOTS);
+        let done = self.roster.all(|player| self.shots(player) >= STEADY_SHOTS);
         if self.over.is_none() && (done || self.clock >= self.last_shot + STEADY_IDLE) {
             self.over = Some(self.clock);
         }
-    }
-
-    fn score(&mut self, shooter: Shooter) -> &mut Score {
-        Score::of(&mut self.scores, shooter)
     }
 
     pub(crate) fn advance(&mut self, seconds: f32) -> Vec<Event> {
@@ -464,7 +422,7 @@ impl Round {
                 events.push(Event::Appeared(target));
             }
             // From one every 1.6 s to one every 0.7 s, and more for a group.
-            let crowd = f32::midpoint(self.present.len().max(1) as f32, 1.0);
+            let crowd = f32::midpoint(self.roster.size() as f32, 1.0);
             let wait = 1.6 - 0.9 * (self.next_at / ROUND_SECONDS);
             self.next_at += wait / crowd.min(MAX_CROWD);
         }
@@ -509,13 +467,13 @@ impl Round {
             let event = self.hit(by, targets[index], late.skips);
             return (late, vec![event]);
         }
-        self.score(by).count(0);
+        self.roster.score(by).count(0);
         (path, vec![Event::Missed { by }])
     }
 
     fn hit(&mut self, by: Shooter, target: Target, skips: u32) -> Event {
         let bonus = if skips > 0 { SKIP_BONUS } else { 0 };
-        let score = self.score(by);
+        let score = self.roster.score(by);
         let points = (target.kind.points() + bonus) * score.multiplier();
         score.count(points);
         score.skip_hits += u32::from(skips > 0);
@@ -536,7 +494,7 @@ impl Round {
         if target.is_some_and(|target| !own(target)) {
             return vec![Event::WrongPlate { by }];
         }
-        let score = self.score(by);
+        let score = self.roster.score(by);
         // Not `Score::count`, because Steady has no streak, and the points would show a multiplier.
         score.shots += 1;
         let event = target.map_or(Event::Missed { by }, |target| {
@@ -577,7 +535,7 @@ impl Round {
     fn free(&self, kind: Kind) -> Vec<(Kind, usize)> {
         let gone = self.gone.iter().map(|gone| &gone.target);
         let taken: Vec<_> = self.targets.iter().chain(gone).collect();
-        let places = if self.present.len() > 1 {
+        let places = if self.roster.size() > 1 {
             kind.slots().len()
         } else {
             kind.alone()

@@ -15,6 +15,7 @@ mod optics;
 mod plates;
 mod players;
 mod range;
+mod roster;
 mod rules;
 mod scene;
 mod settings;

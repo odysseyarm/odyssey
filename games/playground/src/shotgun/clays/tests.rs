@@ -133,7 +133,7 @@ fn two_shots_in_the_air_at_once_both_score() {
     assert_eq!(
         round
             .roster
-            .scores
+            .scores()
             .iter()
             .map(|s| s.points)
             .collect::<Vec<_>>(),
@@ -213,7 +213,7 @@ fn a_round_is_recorded() {
             );
         }
     }
-    let score = round.roster.scores[0];
+    let score = round.roster.scores()[0];
     let _ = writeln!(
         log,
         "{} of {CLAYS} clays with {} shells",

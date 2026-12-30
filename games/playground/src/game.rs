@@ -188,7 +188,7 @@ fn act(
             }
             Action::Clays => start(&mut commands, &mut next, Screen::Shotgun, Clays::new(seed)),
             Action::Explore(site) => {
-                let run = Run::new(site, seed, hub.present(&settings).len());
+                let run = Run::new(site, seed, &hub.present(&settings));
                 start(&mut commands, &mut next, Screen::Dungeon, run);
             }
             Action::Step(setting, up) => Settings::step(&mut settings, setting, up),
@@ -250,7 +250,7 @@ fn play(
     let count = round.clock.min(0.0).floor();
     round.rules = rules(&hub, &settings, *supported);
     let aspect = aspect(&window);
-    let mut events = round.seat(hub.present(&settings), aspect, hub.sight());
+    let mut events = round.seat(&hub.present(&settings), aspect, hub.sight());
     for shot in shots.read().filter(|shot| shot.counts(&settings)) {
         let color = hub.color(shot.shooter);
         let glass = glass_point(shot.aim, aspect);
@@ -281,7 +281,7 @@ fn play(
                     commands.spawn(Popup::bundle(shot.aim, *ring, 0, color));
                     commands.spawn((
                         DespawnOnExit(Screen::Playing),
-                        ui::mark(shot.aim, round.number(shot.shooter), color),
+                        ui::mark(shot.aim, round.roster.number(shot.shooter), color),
                     ));
                 }
                 Event::WrongPlate { by } => {

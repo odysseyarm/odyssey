@@ -244,7 +244,7 @@ fn an_idle_tracker_does_not_hold_up_a_round_of_steady() {
         leaning: false,
     };
     let mut round = Round::new(Mode::Steady, 1, rules);
-    round.seat(hub.present(&settings), 16.0 / 9.0, hub.sight());
+    round.seat(&hub.present(&settings), 16.0 / 9.0, hub.sight());
     round.advance(3.0);
     let line = round.plates()[0].center - DESIGN_EYE;
     let glass = DESIGN_EYE + line * (DESIGN_EYE.z / -line.z);

@@ -675,8 +675,7 @@ fn play(
         shots.clear();
         return;
     }
-    let players = hub.present(&settings).len();
-    let events = run.advance(time.delta_secs(), players);
+    let events = run.advance(time.delta_secs(), &hub.present(&settings));
     let entered = events.contains(&run::Event::Entered);
     if events.contains(&run::Event::Won) {
         sounds.write(Sound::Finish);
@@ -691,7 +690,7 @@ fn play(
     }
     let Run { fight, group, .. } = &mut *run;
     if let Some(fight) = fight {
-        for event in fight.advance(group, time.delta_secs(), players) {
+        for event in fight.advance(group, time.delta_secs()) {
             happened.write(Happened { event, shot: None });
         }
     }

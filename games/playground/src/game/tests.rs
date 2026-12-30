@@ -200,6 +200,18 @@ fn passed(app: &mut App) -> f32 {
 }
 
 #[test]
+fn two_players_of_skim_have_numbers() {
+    let mut app = skim();
+    let second = Shooter::Tracker([2; 6]);
+    let number = |app: &App| app.world().resource::<Round>().roster.number(second);
+    assert_eq!(number(&app), None);
+    let mut hub = app.world_mut().resource_mut::<Hub>();
+    hub.trackers.push(tracker(2));
+    app.update();
+    assert_eq!(number(&app), Some(2));
+}
+
+#[test]
 fn a_game_waits_for_its_tracker_to_come_back() {
     let mut app = skim();
     assert!((passed(&mut app) - 1.0).abs() < 1e-3);
@@ -322,7 +334,7 @@ fn a_shot_where_a_target_is_about_to_appear_does_not_strand_its_body() {
     world.init_resource::<NextState<Screen>>();
     world.run_system_once(play).unwrap();
 
-    let score = &world.resource::<Round>().scores[0];
+    let score = &world.resource::<Round>().roster.scores()[0];
     assert_eq!((score.shots, score.hits), (1, 0));
     let bodies = world.query::<&TargetBody>().iter(&world).count();
     assert_eq!(bodies, 1);

@@ -1,7 +1,7 @@
 //! What the players carry from room to room, up to the last one.
 
 use crate::players::{LATEST, Shooter};
-use crate::rules::Score;
+use crate::roster::Roster;
 
 const HEARTS: u32 = 5;
 /// How much slower attacks get with a lost heart, and how much faster with a room without one.
@@ -30,7 +30,7 @@ pub(crate) struct Group {
     pub(super) before: f32,
     /// Fades from 1 to 0 after the group lost a heart.
     pub(crate) wound: f32,
-    pub(crate) scores: Vec<Score>,
+    pub(crate) roster: Roster,
 }
 
 impl Default for Group {
@@ -44,7 +44,7 @@ impl Default for Group {
             pace: 1.0,
             before: 1.0,
             wound: 0.0,
-            scores: Vec::new(),
+            roster: Roster::default(),
         }
     }
 }
@@ -80,8 +80,8 @@ impl Group {
 
     /// Hits that stop the attack of a strong enemy. Everyone in the group shoots once, and one of them
     /// twice. A slow pace asks for fewer, but a fast one never for more, because it leaves less time.
-    pub(super) fn guard(&self, players: usize) -> u32 {
-        let hits = players.max(1) as u32 + 1;
+    pub(super) fn guard(&self) -> u32 {
+        let hits = self.roster.size() as u32 + 1;
         self.scaled(hits).min(hits)
     }
 
@@ -97,6 +97,6 @@ impl Group {
 
     /// Counts a shot. One without points is a miss.
     pub(super) fn count(&mut self, by: Shooter, points: u32) {
-        Score::of(&mut self.scores, by).count(points);
+        self.roster.score(by).count(points);
     }
 }

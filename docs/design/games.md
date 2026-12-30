@@ -66,7 +66,9 @@ over bright and dark scenes.
 - Take player colors from `--oa-player-1` to `--oa-player-4`, in the order the
   trackers connect. A mouse that plays next to trackers is white. Show the player's
   name wherever color identifies them, because colors repeat after four players.
-- A tracker that disconnects during a round keeps its score.
+- When several people play, number them in the order they join. Show the number beside the score and
+  on the crosshair. Nobody's number or place in the list changes during a game.
+- A tracker that disconnects during a round keeps its score, its number, and its place.
 - When players can get in each other's way, give each one their own target and put
   their name, score, and remaining shots under it.
 - If players must share a target, say so on its label and list everyone with their own
