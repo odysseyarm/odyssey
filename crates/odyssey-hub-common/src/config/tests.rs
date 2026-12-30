@@ -45,8 +45,7 @@ fn saving_accessories_refuses_to_replace_a_file_it_cannot_read() {
 fn only_a_missing_file_counts_as_nothing_saved() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("settings.json");
-    let parse = |contents: &str| json5::from_str::<u16>(contents);
-    let load = |path: &Path| block_on(load_file(path.to_owned(), parse));
+    let load = |path: &Path| block_on(load_file(path.to_owned(), parse::<u16>));
 
     assert!(matches!(
         load(&path),
@@ -56,11 +55,75 @@ fn only_a_missing_file_counts_as_nothing_saved() {
     assert!(matches!(load(&path), ConfigLoadResult::Success(7)));
     std::fs::write(&path, "{").unwrap();
     // A folder in place of the file can't be read on any platform.
-    for damaged in [path.as_path(), directory.path()] {
-        let (reported, error) = load(damaged).corruption_info().unwrap();
-        assert_eq!(reported, damaged);
-        assert_ne!(error, "");
+    for unreadable in [path.as_path(), directory.path()] {
+        let reported = load(unreadable).unreadable(ConfigFile::Zeros).unwrap();
+        assert_eq!(reported.path, unreadable);
+        assert_ne!(reported.reason.to_string(), "");
     }
+}
+
+/// Only a new file helps with a damaged one. One that can't be opened may be fine.
+#[test]
+fn a_damaged_file_is_told_apart_from_one_without_access() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    let reason = |path: &Path| {
+        let loaded = block_on(load_file(path.to_owned(), parse::<u16>));
+        loaded.unreadable(ConfigFile::Zeros).unwrap().reason
+    };
+    for damaged in [&b""[..], b"{", b"\xff\xfe"] {
+        std::fs::write(&path, damaged).unwrap();
+        assert!(matches!(reason(&path), UnreadableReason::Damaged(_)));
+    }
+    assert!(matches!(
+        reason(directory.path()),
+        UnreadableReason::NoAccess(_)
+    ));
+}
+
+#[test]
+fn what_is_wrong_with_a_file_fits_on_one_line() {
+    assert_eq!(
+        parse_ui_state("{ tray_notice_seen: true,\n  7 }").unwrap_err(),
+        "Line 2, column 3: expected identifier or string"
+    );
+    let wrong_type = parse_ui_state("{ tray_notice_seen: 'yes' }").unwrap_err();
+    assert!(wrong_type.contains("expected a boolean"), "{wrong_type}");
+    assert_eq!(wrong_type.lines().count(), 1);
+}
+
+#[test]
+fn a_damaged_file_is_kept_and_settings_can_be_saved_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ui_state.json");
+    let seen = |state: &mut UiState| state.tray_notice_seen = true;
+    for (damaged, name) in [
+        ("{ first", "ui_state.damaged-1.json"),
+        ("{ second", "ui_state.damaged-2.json"),
+    ] {
+        std::fs::write(&path, damaged).unwrap();
+        update_ui_state_at(&path, seen).expect_err("the damaged file may be repaired");
+        let aside = block_on(set_aside(&path)).unwrap().unwrap();
+        assert_eq!(aside, directory.path().join(name));
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), damaged);
+        update_ui_state_at(&path, seen).unwrap();
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(block_on(set_aside(&path)).unwrap(), None);
+}
+
+/// People go back from a Nightly to a release, and to the Nightly again.
+#[test]
+fn choices_of_a_newer_version_survive_an_older_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ui_state.json");
+    let newer = r#"{"tray_notice_seen":false,"new_choice":{"on":true,"count":-3,"scale":0.5,"names":["a",null]}}"#;
+    std::fs::write(&path, newer).unwrap();
+    update_ui_state_at(&path, |state| state.tray_notice_seen = true).unwrap();
+    let read = |contents: &str| serde_json::from_str::<serde_json::Value>(contents).unwrap();
+    let saved = read(&std::fs::read_to_string(&path).unwrap());
+    assert_eq!(saved["new_choice"], read(newer)["new_choice"]);
+    assert_eq!(saved["tray_notice_seen"], true);
 }
 
 /// The hub goes on with the accessories it saved without reading them again.
@@ -171,6 +234,7 @@ fn ui_state_round_trips_through_disk() {
         }],
         screen_groups,
         power_groups: Vec::new(),
+        other: serde_json::Map::from_iter([("newer".into(), 1.into())]),
     };
 
     block_on(async {
@@ -244,7 +308,7 @@ fn ui_state_corrupt_file_falls_back_to_default() {
     std::fs::write(&path, "{ selected_monitor: [oops").unwrap();
 
     let result = block_on(load_ui_state_from(path));
-    assert!(result.is_corrupted());
+    assert!(result.unreadable(ConfigFile::UiState).is_some());
     assert_eq!(result.into_value(), UiState::default());
 }
 
@@ -313,7 +377,8 @@ fn ui_state_tolerates_missing_and_unknown_fields() {
     };
     assert_eq!(json5::from_str::<UiState>("{}").unwrap(), expected);
     let state: UiState = json5::from_str(r#"{ "from_a_newer_version": 3 }"#).unwrap();
-    assert_eq!(state, expected);
+    let other = serde_json::Map::from_iter([("from_a_newer_version".into(), 3.into())]);
+    assert_eq!(state, UiState { other, ..expected });
 }
 
 fn other_key() -> MonitorKey {
