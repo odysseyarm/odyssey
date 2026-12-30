@@ -35,3 +35,4 @@ pub(crate) use messages::{
     AccessoryReply, DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, ImageRenewals,
     Message, Reply, SystemPairingOutcome, TaskError,
 };
+pub(crate) use tracking::ZeroAnchor;

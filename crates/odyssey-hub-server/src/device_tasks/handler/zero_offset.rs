@@ -5,14 +5,16 @@ use std::iter::successors;
 
 use nalgebra::{Isometry3, Point2, Translation3, UnitQuaternion};
 use odyssey_cv::helpers as ats_helpers;
-use odyssey_hub_common::config::DEFAULT_SIGHT_ORIGIN;
+use odyssey_hub_common::config::{ConfigError, DEFAULT_SIGHT_ORIGIN, SavedZero};
 use odyssey_hub_common::events::{DeviceEventKind, TrackingEvent};
 use odyssey_hub_common::zero::ZeroOutcome;
 use tracing::{debug, info, warn};
 
 use super::DeviceHandler;
 use crate::device_tasks::messages::Reply;
-use crate::device_tasks::tracking::{ReplacedZero, calculate_zero_offset_from_tracking_event};
+use crate::device_tasks::tracking::{
+    ReplacedZero, ZeroAnchor, ZeroBasis, calculate_zero_offset_from_tracking_event,
+};
 use crate::tracker_settings;
 
 impl DeviceHandler {
@@ -40,7 +42,11 @@ impl DeviceHandler {
                 None => sight_offsets.remove(&uuid),
             };
         }
-        self.replace_zero(saved).await;
+        let (offset, basis) = match saved {
+            Some(SavedZero { offset, taken }) => (Some(offset), taken.into()),
+            None => (None, ZeroBasis::default()),
+        };
+        self.replace_zero(offset, basis).await;
     }
 
     pub(super) async fn on_clear_zero(&mut self) {
@@ -55,7 +61,7 @@ impl DeviceHandler {
             .lock()
             .await
             .insert(self.device.uuid, sight_offset);
-        self.replace_zero(None).await;
+        self.replace_zero(None, ZeroBasis::default()).await;
     }
 
     /// Where the sight line starts on the tracker, whether it has a zero or not.
@@ -71,13 +77,14 @@ impl DeviceHandler {
             .unwrap_or_else(|| DEFAULT_SIGHT_ORIGIN.into())
     }
 
-    /// Puts `offset` in place of the zero in use, which [`Self::on_undo_zero_change`] can bring
-    /// back.
-    async fn replace_zero(&mut self, offset: Option<Isometry3<f32>>) {
+    /// Puts `offset`, taken as `basis` says, in place of the zero in use, which
+    /// [`Self::on_undo_zero_change`] can bring back.
+    async fn replace_zero(&mut self, offset: Option<Isometry3<f32>>, basis: ZeroBasis) {
         let replaced = ReplacedZero {
             offset: self.set_offset(offset).await,
             basis: self.tracker.take_zero(),
         };
+        self.tracker.put_back_zero(basis);
         self.context
             .replaced_zeros
             .lock()
@@ -119,7 +126,7 @@ impl DeviceHandler {
             .lock()
             .await
             .get(&self.device.uuid)
-            .copied();
+            .map(|offset| self.tracker.zero_to_save(*offset));
         match self.save_zero(zero).await {
             Ok(()) => ZeroOutcome::Done,
             Err(error) => {
@@ -137,10 +144,7 @@ impl DeviceHandler {
         }
     }
 
-    async fn save_zero(
-        &mut self,
-        zero: Option<Isometry3<f32>>,
-    ) -> Result<(), odyssey_hub_common::config::ConfigError> {
+    async fn save_zero(&mut self, zero: Option<SavedZero<ZeroAnchor>>) -> Result<(), ConfigError> {
         let uuid = self.device.uuid;
         if zero.is_none() {
             let sight_offset = self.context.sight_offsets.lock().await.get(&uuid).copied();

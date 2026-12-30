@@ -85,6 +85,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- A saved zero stays on target after you restart Odyssey. While you play, Odyssey corrects the positions of your markers and what it knows about the camera, and moves the zero along. Before, it forgot how after a restart or after **Go back to saved zero**, so shots could land a few millimeters off until you zeroed again. Save your zero once more for this to start.
 - Odyssey asks you to update the dongle when its firmware is too old and the tracker's isn't. Before, it asked for an update of the tracker, even right after you updated it.
 - Esc goes back on every step of a calibration. Before, it could do nothing after you selected a button.
 - Tracking starts with one of the six markers covered, turned off or out of the camera's view. This works when only one screen is calibrated, and only while the camera sees nothing else bright, such as a lamp or a reflection. Before, tracking didn't start until all six were in view.

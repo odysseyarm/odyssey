@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nalgebra::{Isometry3, Translation3};
+use odyssey_hub_common::config::SavedZero;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use odyssey_protocol::DeviceName;
@@ -14,20 +15,20 @@ use odyssey_usb::device::VmDevice;
 use tokio::sync::{Mutex, broadcast, mpsc};
 
 use super::messages::Message;
-use super::tracking::{ReplacedZero, ZeroBasis};
+use super::tracking::{ReplacedZero, ZeroAnchor, ZeroBasis};
 use crate::screen_group_store::ScreenGroupStore;
 pub(super) use crate::screen_watch::{Calibrations, ScreenCalibrations};
 
 /// BLE address (or, for wired units, the device UUID that stands in for it).
 pub(super) type DeviceAddress = [u8; 6];
 
-/// Saved zero offsets keyed by device UUID.
+/// The zero in use of each tracker, saved or not.
 pub(super) type DeviceOffsets = Arc<Mutex<HashMap<DeviceAddress, Isometry3<f32>>>>;
 
 /// The sight offset of each tracker whose zero was removed, for its next zero. A zero has its own.
 pub(super) type SightOffsets = Arc<Mutex<HashMap<DeviceAddress, Translation3<f32>>>>;
 
-/// How the zero of each tracker that disconnected was taken, for when it comes back.
+/// How the zero of each tracker without a handler was taken, for when it connects.
 pub(super) type ZeroBases = Arc<Mutex<HashMap<DeviceAddress, ZeroBasis>>>;
 
 /// What the last reset or removal of each tracker's zero replaced, until that zero changes again.
@@ -44,7 +45,7 @@ pub(super) type BondNames = Arc<Mutex<HashMap<DeviceAddress, String>>>;
 pub(crate) struct SavedSettings {
     pub(crate) screen_calibrations: ScreenCalibrations,
     pub(crate) screen_groups: ScreenGroupStore,
-    pub(crate) device_offsets: DeviceOffsets,
+    pub(crate) zeros: HashMap<DeviceAddress, SavedZero<ZeroAnchor>>,
     pub(crate) sight_offsets: SightOffsets,
     /// Where marker corrections are saved. `None` leaves stored calibrations alone.
     pub(crate) screens_dir: Option<Arc<Path>>,
@@ -74,17 +75,21 @@ impl DeviceTaskContext {
         let SavedSettings {
             screen_calibrations,
             screen_groups,
-            device_offsets,
+            zeros,
             sight_offsets,
             screens_dir,
         } = saved;
+        let (offsets, bases) = zeros
+            .into_iter()
+            .map(|(uuid, zero)| ((uuid, zero.offset), (uuid, ZeroBasis::from(zero.taken))))
+            .unzip();
         Self {
             message_channel,
             screen_calibrations,
             screen_groups,
-            device_offsets,
+            device_offsets: Arc::new(Mutex::new(offsets)),
             sight_offsets,
-            zero_bases: Arc::default(),
+            zero_bases: Arc::new(Mutex::new(bases)),
             replaced_zeros: Arc::default(),
             event_sender,
             bond_names: Arc::default(),
