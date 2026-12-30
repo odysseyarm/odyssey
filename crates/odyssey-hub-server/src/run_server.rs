@@ -128,7 +128,7 @@ pub async fn run_server(
     let device_list = server.device_list.clone();
     let accessory_dongles = server.dongle_list.clone();
 
-    if let Err(e) = sender.send(Message::ServerInit(Ok(config.corruptions))) {
+    if let Err(e) = sender.send(Message::ServerInit(Ok(config.unreadable))) {
         tracing::warn!("Failed to send server init message: {}", e);
     }
     tracing::info!("Server running at {name:?}");

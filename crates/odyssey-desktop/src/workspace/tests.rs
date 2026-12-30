@@ -266,7 +266,11 @@ fn a_damaged_calibration_can_only_be_replaced() {
             ]
             .into_iter()
             .collect(),
-            corrupted_screens: vec![(ScreenId::new(4), "screen_4.json".into(), "damaged".into())],
+            unreadable: vec![config::UnreadableConfig {
+                file: config::ConfigFile::ScreenCalibration(ScreenId::new(4)),
+                path: "screen_4.json".into(),
+                reason: config::UnreadableReason::Damaged("invalid".into()),
+            }],
         },
     );
     assert_eq!(saved.ids, [FIRST, SECOND]);

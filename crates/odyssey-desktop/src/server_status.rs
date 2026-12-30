@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::time::Duration;
 
 use odyssey_hub_client::client::Client;
-use odyssey_hub_common::config::ConfigCorruptionEvent;
+use odyssey_hub_common::config::UnreadableConfig;
 use odyssey_hub_server::Message;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
@@ -31,7 +31,7 @@ pub(crate) enum ServerExit {
 #[derive(Debug)]
 pub(crate) enum ShellMessage {
     /// Config files that could not be read at startup.
-    ConfigCorruptions(Vec<ConfigCorruptionEvent>),
+    UnreadableSettings(Vec<UnreadableConfig>),
     /// Another instance asked this one to raise its window.
     BringToFront,
     /// The status stream ended.
@@ -57,21 +57,6 @@ async fn bring_existing_instance_to_front() -> ServerExit {
     }
 }
 
-fn report_corruptions(corruptions: &[ConfigCorruptionEvent]) {
-    tracing::warn!(
-        "Server started with {} corrupted config file(s)",
-        corruptions.len()
-    );
-    for corruption in corruptions {
-        tracing::warn!(
-            "Config file corrupted: {:?} at '{}': {}. Using default values.",
-            corruption.file_type,
-            corruption.file_path,
-            corruption.error_message
-        );
-    }
-}
-
 /// Applies the hub server's status messages until it stops. `server_ready`
 /// turns true once the server listens, and every other outcome goes to `shell`.
 pub(crate) async fn handle_server_status(
@@ -81,13 +66,10 @@ pub(crate) async fn handle_server_status(
 ) -> ServerExit {
     loop {
         match receiver.recv().await {
-            Some(Message::ServerInit(Ok(corruptions))) => {
-                if corruptions.is_empty() {
-                    tracing::info!("Server started successfully");
-                } else {
-                    report_corruptions(&corruptions);
-                    // A non-empty list opens the config-corruption dialog.
-                    let _ = shell.send(ShellMessage::ConfigCorruptions(corruptions));
+            Some(Message::ServerInit(Ok(unreadable))) => {
+                tracing::info!("Server started");
+                if !unreadable.is_empty() {
+                    let _ = shell.send(ShellMessage::UnreadableSettings(unreadable));
                 }
                 let _ = server_ready.send(true);
             }

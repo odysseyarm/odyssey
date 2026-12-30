@@ -1,10 +1,9 @@
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use nalgebra::Translation3;
 use odyssey_hub_common::config::{
-    ConfigCorruptionEvent, ConfigFileType, ConfigLoadResult, SavedZero, accessory_map_async,
+    ConfigFile, ConfigLoadResult, SavedZero, UnreadableConfig, accessory_map_async,
     device_shot_delays_async, screen_calibrations_async, screens_dir, sight_offsets_async,
     ui_state_async, zeros_async,
 };
@@ -19,8 +18,8 @@ use crate::screen_watch::{ScreenCalibrationWatcher, ScreenCalibrations};
 
 /// What the hub reads from the user's config files at startup.
 ///
-/// A corrupted file never stops the hub: its default is used and the corruption
-/// is reported in `corruptions`, which the app shows to the user.
+/// A file that can't be read never stops the hub: its default is used, and the app shows
+/// `unreadable` to the user.
 pub(crate) struct StartupConfig {
     pub screen_calibrations: ScreenCalibrations,
     pub screen_groups: ScreenGroupStore,
@@ -28,7 +27,7 @@ pub(crate) struct StartupConfig {
     pub sight_offsets: Arc<Mutex<HashMap<[u8; 6], Translation3<f32>>>>,
     pub device_shot_delays: HashMap<[u8; 6], u16>,
     pub accessories: AccessoryStore,
-    pub corruptions: Vec<ConfigCorruptionEvent>,
+    pub unreadable: Vec<UnreadableConfig>,
 }
 
 impl StartupConfig {
@@ -36,8 +35,6 @@ impl StartupConfig {
     /// hand edits) apply without a restart: a watcher task keeps `screen_calibrations`
     /// current until `screen_watch_cancel` fires.
     pub(crate) async fn load(screen_watch_cancel: CancellationToken) -> Self {
-        let mut corruptions = Vec::new();
-
         // The watcher snapshots the directory first so a write during the initial
         // load is seen as a change afterwards.
         let screen_watcher = match screens_dir() {
@@ -48,18 +45,7 @@ impl StartupConfig {
             }
         };
         let screen_result = screen_calibrations_async().await;
-        for (screen_id, path, error) in &screen_result.corrupted_screens {
-            tracing::error!(
-                "Screen {} calibration corrupted: {}",
-                screen_id.get(),
-                error
-            );
-            corruptions.push(corruption_event(
-                ConfigFileType::ScreenCalibration,
-                path,
-                error.clone(),
-            ));
-        }
+        let mut unreadable = screen_result.unreadable;
         let screen_calibrations =
             ScreenCalibrations::new(screen_result.calibrations.into_iter().collect());
         tracing::info!(
@@ -71,7 +57,7 @@ impl StartupConfig {
             // Best effort: the watcher cannot fail, and the caller's cancel stops it.
             tokio::spawn(watcher.run(screen_calibrations.clone(), screen_watch_cancel.clone()));
         }
-        // Desktop reads the same file and reports a corrupted one.
+        // Desktop reads the same file and reports it when it can't be read.
         let screen_groups =
             ScreenGroupStore::saved(ui_state_async().await.into_value().screen_groups);
         // Before any tracker connects, so none starts on a group that is about to change.
@@ -84,29 +70,21 @@ impl StartupConfig {
                 .keep_up_with(screen_calibrations.clone(), screen_watch_cancel),
         );
 
-        let zeros = take_value(
-            zeros_async().await,
-            ConfigFileType::DeviceOffsets,
-            "Zeros",
-            &mut corruptions,
-        );
+        let zeros = take_value(zeros_async().await, ConfigFile::Zeros, &mut unreadable);
         let sight_offsets = take_value(
             sight_offsets_async().await,
-            ConfigFileType::DeviceOffsets,
-            "Sight offsets",
-            &mut corruptions,
+            ConfigFile::SightOffsets,
+            &mut unreadable,
         );
         let device_shot_delays = take_value(
             device_shot_delays_async().await,
-            ConfigFileType::DeviceShotDelays,
-            "Device shot delays",
-            &mut corruptions,
+            ConfigFile::ShotDelays,
+            &mut unreadable,
         );
         let accessories = take_value(
             accessory_map_async().await,
-            ConfigFileType::AccessoryMap,
-            "Accessory map",
-            &mut corruptions,
+            ConfigFile::Accessories,
+            &mut unreadable,
         );
 
         Self {
@@ -116,33 +94,17 @@ impl StartupConfig {
             sight_offsets: Arc::new(Mutex::new(sight_offsets)),
             device_shot_delays,
             accessories: AccessoryStore::saved(accessories),
-            corruptions,
+            unreadable,
         }
     }
 }
 
-/// Unwraps a loaded config, recording a corrupted file (whose default is used).
+/// Unwraps a loaded config, recording a file that couldn't be read (whose default is used).
 fn take_value<T: Default>(
     result: ConfigLoadResult<T>,
-    file_type: ConfigFileType,
-    description: &str,
-    corruptions: &mut Vec<ConfigCorruptionEvent>,
+    file: ConfigFile,
+    unreadable: &mut Vec<UnreadableConfig>,
 ) -> T {
-    if let Some((path, error)) = result.corruption_info() {
-        tracing::error!("{description} corrupted: {error}");
-        corruptions.push(corruption_event(file_type, &path, error));
-    }
+    unreadable.extend(result.unreadable(file));
     result.into_value()
-}
-
-fn corruption_event(
-    file_type: ConfigFileType,
-    path: &Path,
-    error_message: String,
-) -> ConfigCorruptionEvent {
-    ConfigCorruptionEvent {
-        file_type,
-        file_path: path.display().to_string(),
-        error_message,
-    }
 }

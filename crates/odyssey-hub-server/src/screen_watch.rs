@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use arrayvec::ArrayVec;
 use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::{
-    ScreenCalibrationsResult, screen_calibrations_from_dir_async, screen_file_name,
+    ConfigFile, ScreenCalibrationsResult, screen_calibrations_from_dir_async, screen_file_name,
 };
 use tokio::sync::{Mutex, MutexGuard, watch};
 use tokio_util::sync::CancellationToken;
@@ -232,7 +232,7 @@ async fn load_into(dir: &Path, target: &ScreenCalibrations) -> Loaded {
     }
     Loaded {
         kept_previous,
-        has_unreadable: !loaded.corrupted_screens.is_empty(),
+        has_unreadable: !loaded.unreadable.is_empty(),
         changed,
     }
 }
@@ -256,13 +256,17 @@ fn merge(
     previous: &Calibrations,
     loaded: &ScreenCalibrationsResult,
 ) -> (Calibrations, Vec<ScreenId>) {
+    let is_unreadable = |id| {
+        let mut unreadable = loaded.unreadable.iter();
+        unreadable.any(|found| found.file == ConfigFile::ScreenCalibration(id))
+    };
     let mut merged = Vec::new();
     let mut kept_previous = Vec::new();
     for id in ScreenId::all() {
         let fresh = loaded.calibrations.iter().find(|(i, _)| *i == id);
         let entry = if let Some(entry) = fresh {
             Some(entry.clone())
-        } else if loaded.corrupted_screens.iter().any(|(i, _, _)| *i == id) {
+        } else if is_unreadable(id) {
             let old = previous.get(id).map(|screen| (id, screen.clone()));
             if old.is_some() {
                 kept_previous.push(id);

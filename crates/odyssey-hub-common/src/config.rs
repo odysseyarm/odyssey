@@ -81,19 +81,33 @@ fn config_root() -> Result<PathBuf, ConfigError> {
     Ok(get_app_root(AppDataType::UserConfig, &APP_INFO)?)
 }
 
+/// A settings file that couldn't be read, so its default is used.
 #[derive(Clone, Debug)]
-pub struct ConfigCorruptionEvent {
-    pub file_type: ConfigFileType,
-    pub file_path: String,
-    pub error_message: String,
+pub struct UnreadableConfig {
+    pub file: ConfigFile,
+    pub path: PathBuf,
+    pub reason: UnreadableReason,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum ConfigFileType {
-    DeviceShotDelays,
-    DeviceOffsets,
-    ScreenCalibration,
-    AccessoryMap,
+/// Why a settings file couldn't be read.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum UnreadableReason {
+    /// It holds no valid settings. [`set_aside`] makes room for new ones.
+    #[error("{0}")]
+    Damaged(String),
+    /// The system doesn't let Odyssey read it. The settings in it may be fine.
+    #[error("{0}")]
+    NoAccess(String),
+}
+
+/// What is in a settings file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigFile {
+    ShotDelays,
+    Zeros,
+    SightOffsets,
+    ScreenCalibration(ScreenId),
+    Accessories,
     /// Desktop's own choices, such as which display a calibration belongs to.
     UiState,
 }
@@ -101,7 +115,10 @@ pub enum ConfigFileType {
 #[derive(Debug, Clone)]
 pub enum ConfigLoadResult<T> {
     Success(T),
-    CorruptedUsingDefault { path: PathBuf, error: String },
+    UnreadableUsingDefault {
+        path: PathBuf,
+        reason: UnreadableReason,
+    },
     NotFoundUsingDefault,
 }
 
@@ -112,19 +129,39 @@ impl<T> ConfigLoadResult<T> {
     {
         match self {
             Self::Success(val) => val,
-            Self::CorruptedUsingDefault { .. } | Self::NotFoundUsingDefault => T::default(),
+            Self::UnreadableUsingDefault { .. } | Self::NotFoundUsingDefault => T::default(),
         }
     }
 
-    pub fn is_corrupted(&self) -> bool {
-        matches!(self, Self::CorruptedUsingDefault { .. })
+    /// Returns why `file` couldn't be read, if that is so.
+    pub fn unreadable(&self, file: ConfigFile) -> Option<UnreadableConfig> {
+        let Self::UnreadableUsingDefault { path, reason } = self else {
+            return None;
+        };
+        Some(UnreadableConfig {
+            file,
+            path: path.clone(),
+            reason: reason.clone(),
+        })
     }
+}
 
-    pub fn corruption_info(&self) -> Option<(PathBuf, String)> {
-        match self {
-            Self::CorruptedUsingDefault { path, error } => Some((path.clone(), error.clone())),
-            _ => None,
-        }
+/// Renames a damaged settings file, such as `ui_state.json` to `ui_state.damaged-1.json`, so that
+/// the next save starts a new one. Nothing can be saved in its place before.
+///
+/// Returns where the file is now, or `None` if it is already gone.
+///
+/// # Errors
+/// Returns an error if the system doesn't let the file be renamed.
+pub async fn set_aside(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let mut names = (1_u32..).map(|number| format!("{stem}.damaged-{number}.json"));
+    let free = names.find_map(|name| Some(path.with_file_name(name)).filter(|path| !path.exists()));
+    let aside = free.ok_or(std::io::ErrorKind::AlreadyExists)?;
+    match fs::rename(path, &aside).await {
+        Ok(()) => Ok(Some(aside)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -184,6 +221,9 @@ pub struct UiState {
     /// Choices from before groups had names. Reading the file moves them to `screen_groups`.
     #[serde(rename = "screen_groups", skip_serializing_if = "Vec::is_empty")]
     power_groups: Vec<screen_groups::PowerGroups>,
+    /// What a newer version of Odyssey saved here, kept for when it runs again.
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
 }
 
 /// What a display is, as far as calibration cares: a flat panel has a known
@@ -389,31 +429,48 @@ async fn load_ui_state_from(path: PathBuf) -> ConfigLoadResult<UiState> {
 /// parsed is reported with its path, so the user can repair it.
 async fn load_file<T>(
     path: PathBuf,
-    parse: impl FnOnce(&str) -> Result<T, json5::Error>,
+    parse: impl FnOnce(&str) -> Result<T, String>,
 ) -> ConfigLoadResult<T> {
-    let error = match fs::read_to_string(&path).await {
+    let reason = match fs::read_to_string(&path).await {
         Ok(contents) => match parse(&contents) {
             Ok(value) => {
                 tracing::info!("Loaded {}", path.display());
                 return ConfigLoadResult::Success(value);
             }
-            Err(error) => error.to_string(),
+            Err(error) => UnreadableReason::Damaged(error),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            tracing::info!("No {} yet, using defaults", path.display());
+            tracing::debug!("No {} yet, using defaults", path.display());
             return ConfigLoadResult::NotFoundUsingDefault;
         }
-        Err(error) => error.to_string(),
+        // It isn't text.
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            UnreadableReason::Damaged(error.to_string())
+        }
+        Err(error) => UnreadableReason::NoAccess(error.to_string()),
     };
     tracing::error!(
-        "Failed to load {}: {error}. Using defaults.",
+        "Failed to load {}: {reason}. Using defaults.",
         path.display()
     );
-    ConfigLoadResult::CorruptedUsingDefault { path, error }
+    ConfigLoadResult::UnreadableUsingDefault { path, reason }
 }
 
-fn parse_ui_state(contents: &str) -> Result<UiState, json5::Error> {
-    let mut state: UiState = json5::from_str(contents)?;
+/// Parses a settings file. The error is one line that says where it is.
+fn parse<T: serde::de::DeserializeOwned>(contents: &str) -> Result<T, String> {
+    json5::from_str(contents).map_err(|json5::Error::Message { msg, location }| {
+        // The parser draws the place in the file. What it expected there comes last.
+        let cause = msg.lines().last().unwrap_or_default();
+        let cause = cause.trim_start_matches([' ', '=']);
+        match location {
+            Some(at) => format!("Line {}, column {}: {cause}", at.line, at.column),
+            None => cause.to_owned(),
+        }
+    })
+}
+
+fn parse_ui_state(contents: &str) -> Result<UiState, String> {
+    let mut state: UiState = parse(contents)?;
     state
         .screen_groups
         .adopt(std::mem::take(&mut state.power_groups));
@@ -430,7 +487,7 @@ fn save_ui_state_to(path: &Path, state: &UiState) -> std::io::Result<()> {
 /// A file that can't be read is an error, because replacing it would lose what is in it.
 fn read_to_replace<T>(
     path: &Path,
-    parse: impl FnOnce(&str) -> Result<T, json5::Error>,
+    parse: impl FnOnce(&str) -> Result<T, String>,
 ) -> std::io::Result<Option<T>> {
     let contents = match std::fs::read_to_string(path) {
         Ok(contents) => contents,
@@ -486,7 +543,7 @@ async fn load_tracker_entries<T: serde::de::DeserializeOwned>(
         }
     };
     load_file(path, |contents| {
-        json5::from_str(contents).map(|HexKeyMapN(entries)| entries)
+        parse(contents).map(|HexKeyMapN(entries)| entries)
     })
     .await
 }
@@ -524,7 +581,7 @@ fn save_tracker_entry<T: serde::Serialize + serde::de::DeserializeOwned>(
 
 /// The entries of a file that is about to be replaced.
 fn saved_entries<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<HexKeyMapN<T, 6>> {
-    let saved = read_to_replace(path, |contents| json5::from_str(contents))?;
+    let saved = read_to_replace(path, parse)?;
     Ok(saved.unwrap_or_else(|| HexKeyMapN(HashMap::new())))
 }
 
@@ -617,7 +674,7 @@ pub fn screens_dir() -> Result<PathBuf, ConfigError> {
 #[derive(Debug)]
 pub struct ScreenCalibrationsResult {
     pub calibrations: arrayvec::ArrayVec<(ScreenId, ScreenCalibration<f32>), { ScreenId::COUNT }>,
-    pub corrupted_screens: Vec<(ScreenId, PathBuf, String)>,
+    pub unreadable: Vec<UnreadableConfig>,
 }
 
 /// Loads every `screen_<id>.json` in the user's screens directory.
@@ -628,7 +685,7 @@ pub async fn screen_calibrations_async() -> ScreenCalibrationsResult {
             tracing::error!("Failed to get config directory: {}", e);
             ScreenCalibrationsResult {
                 calibrations: arrayvec::ArrayVec::new(),
-                corrupted_screens: vec![],
+                unreadable: vec![],
             }
         }
     }
@@ -637,53 +694,25 @@ pub async fn screen_calibrations_async() -> ScreenCalibrationsResult {
 /// Loads every `screen_<id>.json` in `dir`, ordered by id.
 ///
 /// Unreadable, malformed, or geometrically invalid calibrations are reported in
-/// `corrupted_screens` and excluded. Missing files are skipped without a report.
+/// `unreadable` and excluded. Missing files are skipped without a report.
 pub async fn screen_calibrations_from_dir_async(dir: &Path) -> ScreenCalibrationsResult {
     let mut calibrations = arrayvec::ArrayVec::new();
-    let mut corrupted_screens = Vec::new();
-
+    let mut unreadable = Vec::new();
     for id in ScreenId::all() {
-        let path = dir.join(screen_file_name(id));
-        let txt = match fs::read_to_string(&path).await {
-            Ok(txt) => txt,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                tracing::error!(
-                    "Failed to read screen calibration for screen {}: {}. Ignoring.",
-                    id.get(),
-                    e
-                );
-                corrupted_screens.push((id, path, e.to_string()));
-                continue;
-            }
+        let parse_valid = |contents: &str| {
+            let calibration: ScreenCalibration<f32> = parse(contents)?;
+            calibration.validate().map_err(|error| error.to_string())?;
+            Ok(calibration)
         };
-        tracing::info!("Loading screen calibration from {}", path.display());
-        let parsed = json5::from_str::<ScreenCalibration<f32>>(&txt)
-            .map_err(|error| error.to_string())
-            .and_then(|calibration| {
-                calibration
-                    .validate()
-                    .map(|()| calibration)
-                    .map_err(|error| error.to_string())
-            });
-        match parsed {
-            Ok(cal) => {
-                calibrations.push((id, cal));
-            }
-            Err(e) => {
-                tracing::error!(
-                    "Corrupted screen calibration for screen {}: {}. Ignoring.",
-                    id.get(),
-                    e
-                );
-                corrupted_screens.push((id, path, e));
-            }
+        let loaded = load_file(dir.join(screen_file_name(id)), parse_valid).await;
+        unreadable.extend(loaded.unreadable(ConfigFile::ScreenCalibration(id)));
+        if let ConfigLoadResult::Success(calibration) = loaded {
+            calibrations.push((id, calibration));
         }
     }
-
     ScreenCalibrationsResult {
         calibrations,
-        corrupted_screens,
+        unreadable,
     }
 }
 

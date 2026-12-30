@@ -13,18 +13,18 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Subscription, Task, TestSupportExt as _, Window,
     WindowOptions, div, img, px, size,
 };
-use odyssey_hub_common::config::{self, ConfigCorruptionEvent, ConfigFileType};
+use odyssey_hub_common::config::{self, ConfigFile, UnreadableConfig};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::components::scroll::scroll_area;
 use crate::components::ui::{self, ButtonKind, button};
 use crate::components::wizard::{Icon, icon};
-use crate::config_corruption::ConfigCorruptionModal;
 use crate::hub::{Hub, HubHandle};
 use crate::server_status::{ServerExit, ShellMessage, handle_server_status};
 use crate::theme::{self, PALETTE, Palette, RADIUS_SM};
 use crate::ui_state::UiStateWriter;
+use crate::unreadable_settings::UnreadableSettings;
 use crate::views::calibrate::automatic::CalibrateAutomaticView;
 use crate::views::calibrate::automatic::wizard::{Stage, Wizard};
 use crate::workspace::{Workspace, WorkspaceHandle};
@@ -64,7 +64,7 @@ struct Shell {
     page: Page,
     logo: Arc<Image>,
     view: AnyView,
-    corruption: Entity<ConfigCorruptionModal>,
+    unreadable: Entity<UnreadableSettings>,
     wizard: Option<Entity<Wizard>>,
     calibration: Option<AnyView>,
     /// The page to open once leaving the calibration is confirmed, while the prompt shows.
@@ -95,7 +95,7 @@ impl Shell {
             page: Page::Home,
             logo: Arc::new(Image::from_bytes(ImageFormat::Png, tray::LOGO_PNG.to_vec())),
             view,
-            corruption: cx.global::<CorruptionModal>().0.clone(),
+            unreadable: cx.global::<UnreadableDialog>().0.clone(),
             wizard: None,
             calibration: None,
             pending_page: None,
@@ -438,7 +438,7 @@ impl Render for Shell {
             } else {
                 scroll_area("page-scroll", frame, body).into_any_element()
             })
-            .child(self.corruption.clone())
+            .child(self.unreadable.clone())
             .children(leave_prompt)
             .children(self.already_open.then(|| Self::already_open_alert(palette)))
     }
@@ -554,11 +554,11 @@ struct MainWindow {
 
 impl gpui::Global for MainWindow {}
 
-/// The config corruption dialog outlives any one main window, so a report that arrives while
+/// The dialog about unreadable settings outlives any one main window, so a report that arrives while
 /// the window is closed shows when it opens again.
-struct CorruptionModal(Entity<ConfigCorruptionModal>);
+struct UnreadableDialog(Entity<UnreadableSettings>);
 
-impl gpui::Global for CorruptionModal {}
+impl gpui::Global for UnreadableDialog {}
 
 fn open_main_window(cx: &App) -> Option<Main> {
     cx.try_global::<MainWindow>()?.open.clone()
@@ -707,20 +707,14 @@ pub(crate) fn launch(cx: &mut App) {
     gpui::init(cx);
     theme::apply(cx);
     cx.set_global(UiStateWriter::start());
-    let corruption = cx.new(|_| ConfigCorruptionModal::new());
-    cx.set_global(CorruptionModal(corruption.clone()));
+    let unreadable = cx.new(|_| UnreadableSettings::default());
+    cx.set_global(UnreadableDialog(unreadable.clone()));
     cx.spawn(async move |cx| {
         let Ok(state) = runtime::spawn(config::ui_state_async()).await else {
             return;
         };
-        // No choice can be saved while the file is damaged, so the dialog offers to delete it.
-        if let Some((path, error_message)) = state.corruption_info() {
-            let damaged = ConfigCorruptionEvent {
-                file_type: ConfigFileType::UiState,
-                file_path: path.display().to_string(),
-                error_message,
-            };
-            show_corruptions(&corruption, vec![damaged], cx);
+        if let Some(file) = state.unreadable(ConfigFile::UiState) {
+            show_unreadable(&unreadable, vec![file], cx);
         }
         if let Some(preference) = state.into_value().reduce_motion {
             cx.update(|cx| cx.set_reduce_motion(preference));
@@ -779,11 +773,11 @@ fn start_services(
         }
     })
     .detach();
-    let corruption = cx.global::<CorruptionModal>().0.clone();
+    let unreadable = cx.global::<UnreadableDialog>().0.clone();
     crate::remote::init(cx);
     let cancel = CancellationToken::new();
     tray::start(cancel.clone(), cx);
-    start_server(corruption, &cancel, server_ready_tx, cx);
+    start_server(unreadable, &cancel, server_ready_tx, cx);
 
     if cli::has_pending_calibrate() {
         views::calibrate::automatic::open(cli::take_pending_calibrate(), cx);
@@ -793,7 +787,7 @@ fn start_services(
 /// Runs the hub server for the life of the app and applies its status to the
 /// window. Another instance owning the hub closes this one.
 fn start_server(
-    corruption: Entity<ConfigCorruptionModal>,
+    unreadable: Entity<UnreadableSettings>,
     cancel: &CancellationToken,
     server_ready: watch::Sender<bool>,
     cx: &mut App,
@@ -823,8 +817,8 @@ fn start_server(
     cx.spawn(async move |cx| {
         while let Some(message) = shell_rx.recv().await {
             match message {
-                ShellMessage::ConfigCorruptions(corruptions) => {
-                    show_corruptions(&corruption, corruptions, cx);
+                ShellMessage::UnreadableSettings(files) => {
+                    show_unreadable(&unreadable, files, cx);
                 }
                 ShellMessage::BringToFront => cx.update(activate_main),
                 ShellMessage::Exit(ServerExit::AnotherInstanceRunning) => {
@@ -848,12 +842,12 @@ fn start_server(
     .detach();
 }
 
-fn show_corruptions(
-    corruption: &Entity<ConfigCorruptionModal>,
-    corruptions: Vec<ConfigCorruptionEvent>,
+fn show_unreadable(
+    dialog: &Entity<UnreadableSettings>,
+    files: Vec<UnreadableConfig>,
     cx: &mut gpui::AsyncApp,
 ) {
-    corruption.update(cx, |modal, cx| modal.report(corruptions, cx));
+    dialog.update(cx, |dialog, cx| dialog.report(files, cx));
 }
 
 #[cfg(all(test, not(windows)))]
@@ -873,8 +867,8 @@ mod tests {
     ) -> (gpui::AnyWindowHandle, Entity<Shell>) {
         crate::test_app::start(cx);
         cx.update(|cx| {
-            let corruption = cx.new(|_| ConfigCorruptionModal::new());
-            cx.set_global(CorruptionModal(corruption));
+            let unreadable = cx.new(|_| UnreadableSettings::default());
+            cx.set_global(UnreadableDialog(unreadable));
         });
         let window = cx.add_window(|window, cx| {
             let page = page(cx);

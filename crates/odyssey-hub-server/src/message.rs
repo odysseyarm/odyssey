@@ -1,6 +1,6 @@
 #[derive(Debug)]
 pub enum Message {
-    ServerInit(Result<Vec<odyssey_hub_common::config::ConfigCorruptionEvent>, std::io::Error>),
+    ServerInit(Result<Vec<odyssey_hub_common::config::UnreadableConfig>, std::io::Error>),
     BringToFront,
     Stop,
 }

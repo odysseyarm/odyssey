@@ -58,8 +58,10 @@ impl SavedCalibrations {
                 saved.picture_aspects.insert(*id, aspect);
             }
         }
-        for (id, _, _) in &read.corrupted_screens {
-            saved.existing[id.index()] = true;
+        for file in &read.unreadable {
+            if let config::ConfigFile::ScreenCalibration(id) = file.file {
+                saved.existing[id.index()] = true;
+            }
             saved.error = Some(
                 "Couldn't read one of the saved screen calibrations. Calibrate the screen again."
                     .to_owned(),
@@ -240,10 +242,11 @@ impl Workspace {
         self.calibration_error = None;
         let load = runtime::spawn(async {
             let state = config::ui_state_async().await;
-            let error = state.corruption_info().map(|(path, error)| {
+            let error = state.unreadable(config::ConfigFile::UiState).map(|file| {
                 format!(
-                    "Couldn't read which display each calibration belongs to. Calibrate the screen again. ({}: {error})",
-                    path.display()
+                    "Couldn't read which display each calibration belongs to. Calibrate the screen again. ({}: {})",
+                    file.path.display(),
+                    file.reason
                 )
             });
             let links = state.into_value().calibration_screens;

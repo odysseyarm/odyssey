@@ -188,7 +188,9 @@ This file records user-visible changes in each release. The format follows [Keep
 - Pairing a marker board again on Windows works after another computer or its button removed the pairing.
 - Accessories that this computer's Bluetooth no longer hears leave the list after a minute. On Windows, accessories are also found after Bluetooth was off for less than a second.
 - On Linux, Odyssey leaves Bluetooth off when you turn it off.
-- If the file with your saved accessories can't be read, Odyssey no longer replaces it. A damaged `ui_state.json` is now in the dialog that offers to delete damaged settings files.
+- If the file with your saved accessories can't be read, Odyssey no longer replaces it.
+- When a settings file is damaged, **Start new files** renames it, so you can still repair it or send it to Odyssey support. Before, the only way to save changes again was to delete it. The message names the settings, and it also covers `ui_state.json`. If your computer doesn't let Odyssey open a file, the message says so and leaves the file alone.
+- Choices that a newer version of Odyssey saved in `ui_state.json` are still there after you use this version for a while.
 - When you press **Pair** again and the tracker or dongle doesn't answer, Odyssey still tells you how the pairing that was already running ends. Before, it never said.
 - Pairing a tracker or removing its pairings no longer shows an error when the tracker takes longer than two seconds to answer.
 - A shot delay that you change twice in quick succession keeps the second value. Before, the first one could come back while the tracker was busy.
