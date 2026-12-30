@@ -28,6 +28,12 @@ const AIM_TIMEOUT: f32 = 0.5;
 const VIEW_MARGIN: f32 = 0.5;
 /// Seconds the view holds still after the gun leaves the screen, before it returns to the center.
 const VIEW_HOLD: f32 = 5.0;
+/// Seconds after the last aim near the screen for which a tracker still counts as a player. Longer
+/// than a player lowers the gun. Starting value.
+const PLAYER_HOLD: f32 = 60.0;
+/// Seconds after a page or a game opens in which it takes no shots from trackers, which players
+/// fired at what was there before. Starting value.
+const SETTLE: f32 = 0.7;
 /// Slack of the view, per meter to the screen. Tracking noise turns the tracker about the
 /// aimpoint, so it moves the measured eye farther from farther away. Tuned on synthetic marker
 /// noise, not on a recording of a real tracker.
@@ -199,6 +205,11 @@ impl Aim {
     /// Whether it was on or near the screen a moment ago.
     fn stays(&self) -> bool {
         self.away < VIEW_HOLD
+    }
+
+    /// Whether somebody plays with it. A tracker that lies on a table is connected too.
+    fn plays(&self) -> bool {
+        self.away < PLAYER_HOLD
     }
 }
 
@@ -506,14 +517,19 @@ impl Hub {
         })
     }
 
-    /// The trackers that play on this screen. One that has aimed at another screen for a while
+    /// The trackers that can play on this screen. One that has aimed at another screen for a while
     /// plays over there. No aim or shot counts while the game has no screen, or while nobody knows
     /// where on it the window is.
-    fn here(&self) -> impl Iterator<Item = &Tracker> {
+    fn able(&self) -> impl Iterator<Item = &Tracker> {
         let playable = self.chosen.is_some() && self.pane != Pane::Unknown;
         let trackers = self.trackers.iter().filter(move |_| playable);
         trackers
             .filter(|tracker| tracker.ready() && (!tracker.aim.elsewhere || tracker.aim.stays()))
+    }
+
+    /// The trackers that play on this screen, from their first aim at it.
+    fn here(&self) -> impl Iterator<Item = &Tracker> {
+        self.able().filter(|tracker| tracker.aim.plays())
     }
 
     /// The camera and the choice of targets both follow this. It depends on who plays here,
@@ -534,9 +550,12 @@ impl Hub {
     /// Everyone who can play now. The mouse is a player only if the setting says so, also when
     /// nobody else can play.
     pub(crate) fn present(&self, settings: &Settings) -> Vec<Shooter> {
-        let trackers = self.here().map(|t| Shooter::Tracker(t.uuid));
-        let mouse = settings.mouse_player.then_some(Shooter::Mouse);
-        trackers.chain(mouse).collect()
+        with_mouse(self.here(), settings)
+    }
+
+    /// Everyone who can play as soon as they aim at this screen.
+    pub(crate) fn invited(&self, settings: &Settings) -> Vec<Shooter> {
+        with_mouse(self.able(), settings)
     }
 
     /// The apparent size of things for the farthest player.
@@ -559,10 +578,13 @@ impl Hub {
         self.glass.zip(recent.aim.latest)
     }
 
-    /// Distance of the first player's sights from the screen, in meters.
+    /// Distance of the first player's sights from the screen, in meters. While nobody plays, it is
+    /// that of the last one who did, so that the view stays where it is.
     pub(crate) fn standing(&self) -> Option<f32> {
-        let latest = self.here().find_map(|tracker| tracker.aim.latest);
-        latest.map(|tracking| tracking.aim_pose.translation.z)
+        let aimed = self.able().filter(|tracker| tracker.aim.latest.is_some());
+        let last = aimed.min_by(|a, b| a.aim.away.total_cmp(&b.aim.away));
+        let latest = self.here().next().or(last)?.aim.latest?;
+        Some(latest.aim_pose.translation.z)
     }
 
     /// Eye and slack for a range, in world units. With true size it has the real distance, also
@@ -656,6 +678,30 @@ impl Hub {
     }
 }
 
+/// The people behind `trackers`, and the mouse if the settings make it a player.
+fn with_mouse<'a>(
+    trackers: impl Iterator<Item = &'a Tracker>,
+    settings: &Settings,
+) -> Vec<Shooter> {
+    let mouse = settings.mouse_player.then_some(Shooter::Mouse);
+    let trackers = trackers.map(|tracker| Shooter::Tracker(tracker.uuid));
+    trackers.chain(mouse).collect()
+}
+
+/// The page, the game, or the range that is open.
+#[derive(Resource, Default)]
+struct Page {
+    /// Real seconds since it opened.
+    open: f32,
+}
+
+impl Page {
+    /// Whether the player saw it long enough before the shot to mean it.
+    fn takes(&self, shot: &Shot) -> bool {
+        self.open - shot.ago > SETTLE
+    }
+}
+
 #[derive(Resource, Debug, Default)]
 pub(crate) struct Mouse {
     aim: Option<Vec2>,
@@ -694,6 +740,7 @@ impl Plugin for PlayersPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Hub>()
             .init_resource::<Mouse>()
+            .init_resource::<Page>()
             .init_resource::<Eye>()
             .add_message::<Shot>()
             .add_systems(
@@ -705,15 +752,16 @@ impl Plugin for PlayersPlugin {
             )
             .add_systems(
                 StateTransition,
-                forget_shots
+                open_page
                     .after(StateTransitionSystems::EnterSchedules)
                     .run_if(state_changed::<Screen>),
             );
     }
 }
 
-/// The shot that chose a game in the menu must not fire in the game too.
-fn forget_shots(mut shots: ResMut<Messages<Shot>>) {
+/// The click that chose a game in the menu must not fire in the game too.
+fn open_page(mut page: ResMut<Page>, mut shots: ResMut<Messages<Shot>>) {
+    page.open = 0.0;
     shots.clear();
 }
 
@@ -756,11 +804,13 @@ fn place_window(
 
 fn read_hub(
     mut link: Option<ResMut<Link>>,
-    time: Res<Time>,
+    // An aim gets older while a game waits.
+    time: Res<Time<Real>>,
     arguments: Res<Arguments>,
     settings: Res<Settings>,
     screen: Res<State<Screen>>,
     mut hub: ResMut<Hub>,
+    mut page: ResMut<Page>,
     mut shots: MessageWriter<Shot>,
 ) {
     if let Some(Link(session)) = link.as_deref_mut() {
@@ -771,6 +821,7 @@ fn read_hub(
     let asked = *screen.get() == Screen::Choose;
     hub.retarget(arguments.screen, settings.screen, asked);
     let seconds = time.delta_secs();
+    page.open += seconds;
     for tracker in &mut hub.trackers {
         tracker.aim.pass(seconds);
         tracker.rate -= tracker.rate * seconds.min(1.0);
@@ -791,6 +842,7 @@ fn read_hub(
         match event {
             SessionEvent::Shot { device, aim } => {
                 let shot = aim.and_then(|aimed| hub.shot(device, &aimed));
+                let shot = shot.filter(|shot| page.takes(shot));
                 let screen = aim.map(|aimed| aimed.screen_id.get());
                 let counted = shot.is_some();
                 debug!("shot from {device:02x?} on screen id {screen:?}, counted: {counted}");
@@ -880,4 +932,4 @@ fn move_eye(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

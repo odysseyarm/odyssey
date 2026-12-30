@@ -275,23 +275,17 @@ impl Fight {
         self.begin(if self.sweeps { Act::Sweep } else { Act::Slam });
     }
 
-    /// `players` is the number of people who can shoot now. The strength of the jailer follows it
-    /// until the fight starts.
-    pub(crate) fn advance(
-        &mut self,
-        group: &mut Group,
-        seconds: f32,
-        players: usize,
-    ) -> Vec<Event> {
+    /// The strength of the jailer follows the size of the group until the fight starts.
+    pub(crate) fn advance(&mut self, group: &mut Group, seconds: f32) -> Vec<Event> {
         let mut events = Vec::new();
         if self.finished {
             return events;
         }
         self.clock += seconds;
         self.since += seconds * self.speed;
-        (self.guard, self.pace) = (group.guard(players), group.pace);
+        (self.guard, self.pace) = (group.guard(), group.pace);
         if self.act == Act::Asleep {
-            let players = players.max(1) as u32;
+            let players = group.roster.size() as u32;
             self.whole = [LOCK_HITS, HEAD_HITS].map(|hits| group.scaled(hits * players));
             self.locks = [self.whole[0]; LOCKS];
             self.head = self.whole[1];

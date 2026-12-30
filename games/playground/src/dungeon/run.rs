@@ -12,15 +12,12 @@ use super::rules::Fight;
 use super::{FLOOR, sewer};
 use crate::dice::Dice;
 use crate::players::Shooter;
-use crate::rules::Score;
 use crate::window::{DESIGN_EYE, WIDTH};
 
 /// Rooms before the last one.
 pub(crate) const ROOMS: usize = 4;
 /// Attacks that players can be warned of at once.
 pub(crate) const THREATS: usize = 2;
-/// Shots do not count in this time, because one of them opened the game.
-const GRACE: f32 = 1.0;
 /// Seconds between the warning of an attack and its arrival, at the normal pace.
 const WARNING: f32 = 1.6;
 /// Seconds between two attacks in the first room at the normal pace, and how much shorter they are in each room after.
@@ -744,8 +741,8 @@ pub(crate) struct Room {
     effort: u32,
     /// Seconds until the next attack.
     rest: f32,
-    /// The group lost a heart here.
-    hurt: bool,
+    /// Attacks that arrived here, without those that a late report stopped.
+    hurts: u32,
 }
 
 impl Room {
@@ -763,7 +760,7 @@ impl Room {
             doors: Vec::new(),
             effort: 0,
             rest: 0.0,
-            hurt: false,
+            hurts: 0,
         }
     }
 
@@ -900,7 +897,9 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    pub(crate) fn new(site: Site, seed: u32, players: usize) -> Self {
+    pub(crate) fn new(site: Site, seed: u32, present: &[Shooter]) -> Self {
+        let mut group = Group::default();
+        group.roster.join(present);
         let mut dice = Dice::new(seed);
         let themes = Theme::all(site);
         let theme = themes[dice.roll(themes.len() as u32) as usize];
@@ -910,8 +909,8 @@ impl Run {
             since: 0.0,
             quiet: 0.0,
             clock: 0.0,
-            room: Room::new(site, 0, theme, strength(0, players), &mut dice),
-            group: Group::default(),
+            room: Room::new(site, 0, theme, strength(0, group.roster.size()), &mut dice),
+            group,
             fight: None,
             dice,
         }
@@ -990,9 +989,7 @@ impl Run {
             return fight.goal();
         }
         match self.stage {
-            Stage::Fighting if self.threats().next().is_some() => {
-                "Shoot the ring to stop the attack"
-            }
+            Stage::Fighting if self.threats().next().is_some() => "Shoot the attacker in the ring",
             Stage::Fighting
                 if self
                     .room
@@ -1057,9 +1054,10 @@ impl Run {
         self.quiet = 0.0;
     }
 
-    /// `players` is the number of people who can shoot now. The rooms ahead follow it.
-    pub(crate) fn advance(&mut self, seconds: f32, players: usize) -> Vec<Event> {
+    /// `present` is everyone who can shoot now. The rooms ahead follow their number.
+    pub(crate) fn advance(&mut self, seconds: f32, present: &[Shooter]) -> Vec<Event> {
         let mut events = Vec::new();
+        self.group.roster.join(present);
         self.room.started = true;
         self.since += seconds;
         self.quiet += seconds;
@@ -1071,7 +1069,7 @@ impl Run {
         }
         match self.stage {
             Stage::Fighting => {
-                self.stir(seconds, players, &mut events);
+                self.stir(seconds, &mut events);
                 let calm =
                     |c: &Creature| c.kind == Kind::Chest || c.act == Act::Dying && c.since > 1.0;
                 if self.group.fallen() {
@@ -1086,7 +1084,7 @@ impl Run {
                     self.dice.shuffle(&mut prizes);
                     prizes.truncate(3);
                     self.room.prizes = prizes;
-                    if !self.room.hurt {
+                    if self.room.hurts == 0 {
                         self.group.hurry();
                     }
                     self.begin(Stage::Prizes);
@@ -1105,7 +1103,9 @@ impl Run {
             Stage::Leaving(door) if self.since >= OPEN + GLIDE => {
                 let number = self.room.number + 1;
                 if let Some(theme) = self.room.doors[door] {
-                    let hits = self.group.scaled(strength(number, players));
+                    let hits = self
+                        .group
+                        .scaled(strength(number, self.group.roster.size()));
                     self.room = Room::new(self.site, number, theme, hits, &mut self.dice);
                     self.begin(Stage::Fighting);
                 } else {
@@ -1125,7 +1125,7 @@ impl Run {
     }
 
     /// Moves the creatures, and lets them attack one after another.
-    fn stir(&mut self, seconds: f32, players: usize, events: &mut Vec<Event>) {
+    fn stir(&mut self, seconds: f32, events: &mut Vec<Event>) {
         if !self.room.creatures.iter().any(Creature::awake) {
             // Nobody waits for the next one in an empty room.
             let next = self
@@ -1182,7 +1182,7 @@ impl Run {
                 Act::Striking if !creature.struck && creature.since >= attack.hit => {
                     creature.struck = true;
                     self.room.rest = pause;
-                    self.room.hurt = true;
+                    self.room.hurts += 1;
                     if self.group.hearts > 0 {
                         self.group.hurt();
                         events.push(Event::Hurt(id));
@@ -1203,7 +1203,8 @@ impl Run {
                 _ => {}
             }
         }
-        if self.room.rest <= 0.0 && self.threats().count() < players.clamp(1, THREATS) {
+        let most = self.group.roster.size().min(THREATS);
+        if self.room.rest <= 0.0 && self.threats().count() < most {
             let creatures = self.room.creatures.iter_mut().enumerate();
             let ready = creatures.filter(|(_, c)| c.act == Act::Ready);
             if let Some((id, next)) = ready.max_by(|a, b| a.1.since.total_cmp(&b.1.since)) {
@@ -1211,7 +1212,7 @@ impl Run {
                 events.push(Event::Threatened(id));
                 next.warning = WARNING * self.group.pace;
                 next.guard = match next.kind {
-                    Kind::Giant => self.group.guard(players),
+                    Kind::Giant => self.group.guard(),
                     _ => 1,
                 };
                 self.room.rest = pause;
@@ -1250,7 +1251,7 @@ impl Run {
 
     /// `aimed` is what the shot met. It was fired `ago` seconds before now.
     pub(crate) fn shoot(&mut self, by: Shooter, aimed: Option<Aimed>, ago: f32) -> Vec<Event> {
-        if self.clock < GRACE || self.group.fallen() {
+        if self.group.fallen() {
             return Vec::new();
         }
         self.quiet = 0.0;
@@ -1326,6 +1327,7 @@ impl Run {
             self.room.rest = pause;
             if creature.struck {
                 self.group.spare();
+                self.room.hurts -= 1;
             }
         }
         if killed {
@@ -1372,9 +1374,9 @@ impl Run {
             Prize::Fungus => group.light += 1,
             Prize::Coin => {
                 if let Some(by) = by {
-                    Score::of(&mut group.scores, by);
+                    group.roster.score(by);
                 }
-                for score in &mut group.scores {
+                for score in group.roster.scores_mut() {
                     score.points += COIN;
                 }
             }
@@ -1384,7 +1386,7 @@ impl Run {
 
 /// Hits that the creatures of a room take together, at the normal pace.
 fn strength(room: usize, players: usize) -> u32 {
-    (8 + 4 * room as u32) * (players.max(1) as u32 + 1) / 2
+    (8 + 4 * room as u32) * (players as u32 + 1) / 2
 }
 
 fn ease(t: f32) -> f32 {

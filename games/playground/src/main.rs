@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod absence;
 mod beam;
 mod curtain;
 mod dice;
@@ -14,6 +15,7 @@ mod optics;
 mod plates;
 mod players;
 mod range;
+mod roster;
 mod rules;
 mod scene;
 mod settings;

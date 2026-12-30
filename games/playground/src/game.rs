@@ -4,8 +4,9 @@ use bevy::prelude::*;
 use bevy::window::{Monitor, MonitorSelection, WindowMode};
 use odyssey_common::ScreenId;
 
+use crate::absence::wait_for_players;
 use crate::dungeon::{Run, Site};
-use crate::players::{Hub, Shot, Target, View};
+use crate::players::{Hub, ReadInput, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
 use crate::settings::{Setting, Settings};
@@ -38,8 +39,8 @@ pub(crate) enum Screen {
 }
 
 impl Screen {
-    /// Where Escape goes.
-    const fn back(self) -> Option<Self> {
+    /// Where Escape goes, and a game that everyone has left.
+    pub(crate) const fn back(self) -> Option<Self> {
         match self {
             Self::Title => None,
             Self::Range | Self::Loads | Self::Shotgun | Self::Dungeon => Some(Self::Games),
@@ -54,7 +55,7 @@ impl Screen {
     }
 
     pub(crate) const fn traits(self) -> Traits {
-        let (buttons, plays, lagoon) = match self {
+        let (buttons, plays, lagoon, game) = match self {
             Self::Title
             | Self::Games
             | Self::Connection
@@ -62,15 +63,16 @@ impl Screen {
             | Self::Loads
             | Self::Results
             | Self::Quit
-            | Self::Choose => (true, false, true),
-            Self::Playing => (false, true, true),
-            Self::Range => (true, true, false),
-            Self::Shotgun | Self::Dungeon => (false, true, false),
+            | Self::Choose => (true, false, true, false),
+            Self::Playing => (false, true, true, true),
+            Self::Range => (true, true, false, false),
+            Self::Shotgun | Self::Dungeon => (false, true, false, true),
         };
         Traits {
             buttons,
             plays,
             lagoon,
+            game,
         }
     }
 }
@@ -83,6 +85,8 @@ pub(crate) struct Traits {
     pub(crate) plays: bool,
     /// The lagoon is behind it, and not a place of its own.
     pub(crate) lagoon: bool,
+    /// It has an end, and no buttons. The range is not a game.
+    pub(crate) game: bool,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +109,7 @@ pub(crate) struct GamePlugin;
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<Screen>()
+            .add_systems(PreUpdate, wait_for_players.after(ReadInput))
             .add_systems(
                 Update,
                 (
@@ -183,7 +188,7 @@ fn act(
             }
             Action::Clays => start(&mut commands, &mut next, Screen::Shotgun, Clays::new(seed)),
             Action::Explore(site) => {
-                let run = Run::new(site, seed, hub.present(&settings).len());
+                let run = Run::new(site, seed, &hub.present(&settings));
                 start(&mut commands, &mut next, Screen::Dungeon, run);
             }
             Action::Step(setting, up) => Settings::step(&mut settings, setting, up),
@@ -245,14 +250,11 @@ fn play(
     let count = round.clock.min(0.0).floor();
     round.rules = rules(&hub, &settings, *supported);
     let aspect = aspect(&window);
-    let mut events = Vec::new();
-    if round.mode() == Mode::Steady {
-        events = round.seat(hub.present(&settings), aspect, hub.sight());
-    }
+    let mut events = round.seat(&hub.present(&settings), aspect, hub.sight());
     for shot in shots.read().filter(|shot| shot.counts(&settings)) {
         let color = hub.color(shot.shooter);
         let glass = glass_point(shot.aim, aspect);
-        let (path, results) = round.shoot(shot.shooter, eye.position, glass);
+        let (path, results) = round.shoot(shot.shooter, eye.position, glass, shot.ago);
         sounds.write(Sound::Shot);
         scene::spawn_tracers(
             &mut commands,
@@ -279,7 +281,7 @@ fn play(
                     commands.spawn(Popup::bundle(shot.aim, *ring, 0, color));
                     commands.spawn((
                         DespawnOnExit(Screen::Playing),
-                        ui::mark(shot.aim, round.number(shot.shooter), color),
+                        ui::mark(shot.aim, round.roster.number(shot.shooter), color),
                     ));
                 }
                 Event::WrongPlate { by } => {
@@ -303,7 +305,7 @@ fn play(
     }
     for event in events {
         match event {
-            Event::Started => {
+            Event::Started | Event::TimeUp => {
                 sounds.write(Sound::Start);
             }
             Event::Appeared(target) => scene::spawn_target(&mut commands, &kit, target),
@@ -361,4 +363,4 @@ fn apply_window_mode(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
