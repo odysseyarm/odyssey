@@ -175,6 +175,7 @@ let
         {
           nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pyelftools ])) ];
           stamps = builtins.toJSON replacements;
+          passthru = { inherit linked; };
         }
         ''
           install -Dm644 ${linked}/${path} "$out/${path}"
@@ -366,6 +367,7 @@ let
             name = "${name}-prebuilt";
             paths = elfs;
           };
+          passthru = { inherit elfs; };
         }
         // buildVersionEnv
       )
@@ -722,6 +724,13 @@ let
   localPacks = lib.mapAttrs (name: device: localPack name [ device ]) localPackDevices // {
     firmware-local-pack = localPack "firmware-local-pack" (lib.attrValues localPackDevices);
   };
+  # The programs in the pack before they get their version, which is most of the work. They stay the
+  # same from one commit to the next until the firmware changes.
+  firmwareLinked = pkgs.linkFarmFromDrvs "firmware-linked" (
+    map (elf: elf.linked or elf) (
+      lib.concatMap (device: device.images.elfs) (lib.attrValues localPackDevices)
+    )
+  );
   # cargo xtask firmware marker-control-board build: app.*, bootloader.*, merged.hex.
   markerImages = xtaskRun {
     name = "firmware-marker-control-board-images";
@@ -796,6 +805,7 @@ in
       firmware-dongle-fw = dongle;
       firmware-dongle-bootloader = dongleBootloader;
       dongle-dist = dongleDist;
+      firmware-linked = firmwareLinked;
       firmware-marker-control-board-images = markerImages;
       firmware-legacy-vm-images = xtaskRun {
         name = "firmware-legacy-vm-images";
