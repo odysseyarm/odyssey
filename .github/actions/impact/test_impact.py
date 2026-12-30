@@ -447,7 +447,7 @@ class SelectionTests(unittest.TestCase):
             "GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/fmt.yml@refs/heads/master",
         }
         with mock.patch.object(
-            impact.subprocess, "run", return_value=mock.Mock(stdout=runs)
+            subprocess, "run", return_value=mock.Mock(stdout=runs)
         ) as run:
             self.assertEqual(impact.passed_commits(environment), ["b", "a"])
         self.assertIn(
