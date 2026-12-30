@@ -1,9 +1,10 @@
-//! What arrives over a link and what is missing, for the log. Bad aim can come from the radio, the
-//! computer or the maths, and without numbers a log doesn't say which.
+//! What arrives over a link, what is missing and what is late, for the log. Bad aim can come from the
+//! radio, the computer or the maths, and without numbers a log doesn't say which.
 
 use std::fmt;
 use std::time::Duration;
 
+use odyssey_protocol::MotionClock;
 use tokio::time::Instant;
 use tracing::info;
 
@@ -13,19 +14,24 @@ use super::tracking::MAX_COAST_US;
 /// How much is counted together. While something is wrong, each has its line in the log.
 const WINDOW: Duration = Duration::from_secs(30);
 
+/// Motion that is handled this much later than usual makes the aim stop for a moment and then jump.
+const MAX_LATE: Duration = Duration::from_millis(50);
+
 /// Bluetooth ends a link that is silent for this long. A longer gap is time in which the unit sent
 /// over its other link.
 const MAX_GAP_US: u32 = 2_000_000;
 
-/// Counts the reports that a unit sends over one link. Logs a window with much motion missing, and
-/// the sum when it is dropped.
+/// Counts the reports that a unit sends over one link. Logs a window with much motion missing or
+/// late, and the sum when it is dropped.
 pub(super) struct LinkHealth {
     link: &'static str,
     /// Both start with a report, because a link can be kept for later without any.
     all: Option<Counts>,
     window: Option<Counts>,
-    /// The end of the last motion report, on the unit's clock.
-    last_motion: Option<u32>,
+    /// The end of the last motion report on the unit's clock, and when it was handled.
+    last_motion: Option<(u32, Instant)>,
+    /// How much later than usual that was, in nanoseconds.
+    late_ns: i64,
 }
 
 /// The reports since `start`. Its text goes into the log.
@@ -35,6 +41,7 @@ struct Counts {
     frames: u32,
     missing_us: u64,
     longest_gap_us: u32,
+    latest_ns: i64,
 }
 
 impl LinkHealth {
@@ -44,26 +51,27 @@ impl LinkHealth {
             all: None,
             window: None,
             last_motion: None,
+            late_ns: 0,
         }
     }
 
     /// Takes in the reports of one transfer.
     pub(super) fn received(&mut self, reports: &[DeviceStreamEvent]) {
+        let now = Instant::now();
         for report in reports {
-            let gap_us = match report {
-                DeviceStreamEvent::Imu(motion) => {
-                    let mean = &motion.mean;
-                    let last = self.last_motion.replace(mean.timestamp);
+            let mut gap_us = None;
+            if let DeviceStreamEvent::Imu(motion) = report {
+                let mean = &motion.mean;
+                if let Some((last, handled)) = self.last_motion.replace((mean.timestamp, now)) {
                     let start = mean.timestamp.wrapping_sub(mean.duration_us);
-                    last.map(|last| start.wrapping_sub(last))
-                        .filter(|gap_us| *gap_us <= MAX_GAP_US)
+                    gap_us = Some(start.wrapping_sub(last)).filter(|gap_us| *gap_us <= MAX_GAP_US);
+                    let sent_after_us = mean.timestamp.wrapping_sub(last);
+                    self.late_ns = late(self.late_ns, sent_after_us, now.duration_since(handled));
                 }
-                _ => None,
-            };
+            }
             for counts in [&mut self.all, &mut self.window] {
-                counts
-                    .get_or_insert_with(Counts::new)
-                    .add(report, gap_us.unwrap_or(0));
+                let counts = counts.get_or_insert_with(Counts::new);
+                counts.add(report, gap_us.unwrap_or(0), self.late_ns);
             }
         }
         let window = self
@@ -72,9 +80,21 @@ impl LinkHealth {
         if let Some(window) = window
             && window.is_bad()
         {
-            info!("Motion is missing over {}: {window}", self.link);
+            info!("Motion is missing or late over {}: {window}", self.link);
         }
     }
+}
+
+/// How many nanoseconds late a report is, if the one before it was `before_ns` late, was sent
+/// `sent_after_us` earlier and handled `handled_after` earlier.
+///
+/// The two clocks have nothing in common, so the quickest report lately counts as on time. What
+/// counts as on time gets later as fast as the clocks can drift apart, so a delay that stays is
+/// forgiven after a while. That is in nanoseconds, because reports are only milliseconds apart.
+fn late(before_ns: i64, sent_after_us: u32, handled_after: Duration) -> i64 {
+    let handled_after_ns = handled_after.as_nanos() as i64;
+    let drift_ns = handled_after_ns / i64::from(MotionClock::MAX_DRIFT);
+    (before_ns + handled_after_ns - i64::from(sent_after_us) * 1000 - drift_ns).max(0)
 }
 
 impl Drop for LinkHealth {
@@ -96,19 +116,22 @@ impl Counts {
             frames: 0,
             missing_us: 0,
             longest_gap_us: 0,
+            latest_ns: 0,
         }
     }
 
-    fn add(&mut self, report: &DeviceStreamEvent, gap_us: u32) {
+    fn add(&mut self, report: &DeviceStreamEvent, gap_us: u32, late_ns: i64) {
         self.motion_reports += u32::from(matches!(report, DeviceStreamEvent::Imu(_)));
         self.frames += u32::from(report.is_frame());
         self.missing_us += u64::from(gap_us);
         self.longest_gap_us = self.longest_gap_us.max(gap_us);
+        self.latest_ns = self.latest_ns.max(late_ns);
     }
 
     /// Whether the aim stopped once, or more than 1% of the motion is missing.
     fn is_bad(&self) -> bool {
         self.longest_gap_us > MAX_COAST_US
+            || self.latest_ns > MAX_LATE.as_nanos() as i64
             || u128::from(self.missing_us) * 100 > self.start.elapsed().as_micros()
     }
 }
@@ -119,11 +142,12 @@ impl fmt::Display for Counts {
         write!(
             f,
             "in {seconds:.0} s, {:.0} motion reports and {:.0} camera frames a second, {} ms of \
-             motion missing, {} ms at most at a time",
+             motion missing, {} ms at most at a time, handled up to {} ms late",
             f64::from(self.motion_reports) / seconds,
             f64::from(self.frames) / seconds,
             self.missing_us / 1000,
             self.longest_gap_us / 1000,
+            self.latest_ns / 1_000_000,
         )
     }
 }
@@ -132,6 +156,7 @@ impl fmt::Display for Counts {
 mod tests {
     use nalgebra::Vector3;
     use odyssey_protocol::ImuReport;
+    use proptest::prelude::*;
 
     use super::*;
 
@@ -145,13 +170,8 @@ mod tests {
         tokio::time::advance(WINDOW).await;
         for index in 0..seconds * 200 {
             if !lost(index) {
-                let report = ImuReport {
-                    timestamp: (u32::MAX - 1_000_000).wrapping_add(index * REPORT_US),
-                    accel: Vector3::zeros(),
-                    gyro: Vector3::zeros(),
-                    duration_us: REPORT_US,
-                };
-                health.received(&[DeviceStreamEvent::Imu(report.into())]);
+                let timestamp = (u32::MAX - 1_000_000).wrapping_add(index * REPORT_US);
+                health.received(&[motion(timestamp)]);
             }
             tokio::time::advance(Duration::from_micros(REPORT_US.into())).await;
         }
@@ -164,7 +184,7 @@ mod tests {
         assert_eq!(
             all.to_string(),
             "in 20 s, 200 motion reports and 0 camera frames a second, 0 ms of motion missing, \
-             0 ms at most at a time"
+             0 ms at most at a time, handled up to 0 ms late"
         );
         assert!(!window.is_bad());
     }
@@ -190,6 +210,77 @@ mod tests {
         let (all, window) = counts_after(45, gap).await;
         assert_eq!(all.missing_us, 105_000);
         assert!(!window.is_bad());
+    }
+
+    fn motion(timestamp: u32) -> DeviceStreamEvent {
+        let report = ImuReport {
+            timestamp,
+            accel: Vector3::zeros(),
+            gyro: Vector3::zeros(),
+            duration_us: REPORT_US,
+        };
+        DeviceStreamEvent::Imu(report.into())
+    }
+
+    /// The reports pile up while something else holds up the computer, and then come all at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_computer_that_stops_for_a_moment_is_late_without_missing_anything() {
+        let mut health = LinkHealth::new("a test");
+        for index in 0..100 {
+            health.received(&[motion(index * REPORT_US)]);
+            tokio::time::advance(Duration::from_micros(REPORT_US.into())).await;
+        }
+        tokio::time::advance(Duration::from_millis(80)).await;
+        for index in 100..200 {
+            health.received(&[motion(index * REPORT_US)]);
+        }
+        let window = health.window.take().expect("it counts");
+        assert_eq!(window.missing_us, 0);
+        // What the clocks could have drifted meanwhile is taken off.
+        assert_eq!(window.latest_ns / 1_000_000, 77);
+        assert!(window.is_bad());
+        assert_eq!(health.late_ns, 0, "it has caught up");
+    }
+
+    /// The unit's clock is up to 2% off, over a link that takes equally long for every report.
+    #[tokio::test(start_paused = true)]
+    async fn clocks_that_drift_apart_make_nothing_late() {
+        for handled_after_us in [4_900, 4_999, 5_001, 5_100] {
+            let mut health = LinkHealth::new("a test");
+            for index in 0..12_000 {
+                health.received(&[motion(index * REPORT_US)]);
+                tokio::time::advance(Duration::from_micros(handled_after_us)).await;
+            }
+            assert_eq!(health.all.take().expect("it counts").latest_ns, 0);
+        }
+    }
+
+    proptest! {
+        /// However long each report takes, and whatever holds the next ones up. Only what the clocks
+        /// could have drifted since the quickest report can be missing.
+        #[test]
+        fn a_report_is_as_late_as_it_took_longer_than_the_quickest(
+            took in proptest::collection::vec(0_u32..300_000, 1..200),
+        ) {
+            let (mut before_ns, mut handled) = (0, 0);
+            let (mut quickest, mut quickest_at) = (u32::MAX, 0);
+            for (sent, took) in (0..).step_by(REPORT_US as usize).zip(took) {
+                // A later one never overtakes.
+                let now = (sent + took).max(handled);
+                if sent > 0 {
+                    let handled_after = Duration::from_micros((now - handled).into());
+                    before_ns = late(before_ns, REPORT_US, handled_after);
+                }
+                handled = now;
+                if now - sent <= quickest {
+                    (quickest, quickest_at) = (now - sent, now);
+                }
+                let expected_ns = i64::from(now - sent - quickest) * 1000;
+                let drift_ns = i64::from(now - quickest_at) * 1000 / i64::from(MotionClock::MAX_DRIFT);
+                prop_assert!(before_ns <= expected_ns, "{before_ns} and not {expected_ns}");
+                prop_assert!(before_ns >= expected_ns - drift_ns, "{before_ns} and not {expected_ns}");
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

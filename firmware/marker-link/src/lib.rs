@@ -33,8 +33,9 @@ use trouble_host::prelude::{
 
 /// How long one attempt to connect may take.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Pause between two attempts to connect to a tracker.
-pub const RETRY_PAUSE: Duration = Duration::from_secs(5);
+/// [`odyssey_protocol::control::TRACKER_RETRY_PAUSE`] for this crate's clock.
+pub const RETRY_PAUSE: Duration =
+    Duration::from_secs(odyssey_protocol::control::TRACKER_RETRY_PAUSE.as_secs());
 /// How long a marker board may take to pair or encrypt, once it is its turn.
 pub const SECURITY_TIMEOUT: Duration = Duration::from_secs(15);
 /// The dongle gives up a link on which it hears nothing for this long.

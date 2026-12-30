@@ -22,6 +22,7 @@ jobs:
   build:
     name: Build and cache
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.ODYSSEY_CV_TOKEN }}@github.com/odysseyarm/odyssey-cv.git.insteadOf

@@ -28,6 +28,7 @@ use crate::device_tasks::messages::{DeviceTaskMessage, ImpactSetting, Message, R
 use crate::device_tasks::sensor_streams::STREAMS_RETRY_INTERVAL;
 use crate::screen_group_store::ScreenGroupStore;
 
+mod aim;
 mod firmware;
 mod images;
 mod links;
@@ -136,6 +137,10 @@ struct FakeUnit {
     saves_in: Duration,
     /// Its answer about what it supports never gets through.
     loses_features: bool,
+    /// Whether it knows its cameras. Without them, a tracker has no aim.
+    cameras: bool,
+    /// Its answers to marker hints never get through.
+    loses_hints: bool,
     /// The exposure and gain registers it still has from last time. Otherwise it was set to
     /// 100 us at gain 5, which is a drifted setting.
     kept: Option<(u8, u8)>,
@@ -184,7 +189,9 @@ fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
         | Request::CancelPairing
         | Request::StreamUpdate(_)
         | Request::SetTrackingExposure(_)
-        | Request::SetAutoExposure(_) => Ok(Response::Ok),
+        | Request::SetAutoExposure(_)
+        | Request::MarkerHint(_) => Ok(Response::Ok),
+        Request::ReadConfig(id) if unit.cameras => aim::config(*id),
         Request::GetAutoExposure => Ok(Response::AutoExposure(true)),
         Request::ReadRegister(register) => {
             let (exposure, gain) = unit.kept.unwrap_or((0x81, 5));
@@ -295,7 +302,8 @@ impl FakeLink {
                     let lost = matches!(&body, Request::SetTrackingExposure(set)
                         if Some(set.exposure) == unit.loses)
                         || (unit.loses_features && matches!(&body, Request::SupportedEndpoints))
-                        || (unit.loses_streams && matches!(&body, Request::StreamUpdate(_)));
+                        || (unit.loses_streams && matches!(&body, Request::StreamUpdate(_)))
+                        || (unit.loses_hints && matches!(&body, Request::MarkerHint(_)));
                     for message in respond(id, &body, unit) {
                         if !lost {
                             let _ = replies.send(encode(&message)).await;

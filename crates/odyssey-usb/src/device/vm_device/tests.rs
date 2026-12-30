@@ -832,3 +832,25 @@ async fn dfu_object_transfer_checks_packet_receipts_and_final_checksum() {
         transfer.await.unwrap().unwrap();
     }
 }
+
+/// Hints that queued up on a slow link would arrive when the markers are somewhere else.
+#[tokio::test(start_paused = true)]
+async fn a_marker_hint_waits_for_the_answer_to_the_last_one() {
+    let (device, mut peer) = link();
+    let send = || device.send_marker_hint(MarkerHint::new(&[[1, 2]; 4], 7));
+    send().unwrap();
+    assert!(matches!(send(), Err(Error::Busy)));
+    let (id, _) = peer.request().await;
+    assert!(peer.try_request().is_none(), "the second one was dropped");
+    peer.ok(id).await;
+    // The answer goes through the link's task.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    send().unwrap();
+    assert!(matches!(send(), Err(Error::Busy)));
+    // A lost answer holds up the hints only for a while.
+    tokio::time::sleep(REQUEST_TIMEOUT).await;
+    send().unwrap();
+    drop(peer);
+    tokio::time::sleep(REQUEST_TIMEOUT).await;
+    assert!(matches!(send(), Err(Error::Closed)));
+}

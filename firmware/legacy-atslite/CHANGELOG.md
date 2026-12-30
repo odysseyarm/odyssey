@@ -12,11 +12,12 @@ This file records user-visible changes in each release. The format follows [Keep
 - Each camera frame goes to the app together with the motion up to it, so the app can use the frame at once. It also takes less radio time. Motion no longer has a report rate to set.
 - When Bluetooth cannot keep up, the tracker drops its oldest camera frames and motion instead of the newest, so the aim catches up sooner. It no longer drops a shot for them.
 - The tracker's Bluetooth radio transmits at its full power (+3 dBm), for more range.
-- The status light turns green instead of red while USB is connected and the battery charger reports a full charge.
+- The status light turns green instead of red while USB is connected and the battery charger reports a full charge, also while the tracker is off.
+- A tracker that is off turns on when you plug it into a computer. At a charger it stays off, and so does one that you turned off with the cable in.
 - Units with an ICM-42688-P motion sensor (WHO_AM_I 0x47) now start, as units with the -V (0xDB) already did.
 - A 304 ms press of the power button turns the tracker off, instead of 500 ms. Turning it on takes the same press with or without USB connected.
 - The tracker turns itself off when its battery stays below 3.1 V for 5 seconds without USB power. The light blinks red quickly first.
-- The tracker turns itself off when nobody has used it for 15 minutes and it has no USB power, such as when Odyssey is closed or the computer is asleep. The light blinks red quickly first. Press the button to turn it back on.
+- The tracker turns itself off when nobody has used it for 15 minutes and it has no USB power: when Odyssey is closed, the computer is asleep, or the tracker lies still while Odyssey is open. The light blinks red quickly first. Press the button to turn it back on.
 - USB diagnostics show `[ready]` once the tracker has started everything it needs.
 - After a crash, USB diagnostics in Odyssey show the addresses of the code that crashed, so support can find the cause.
 - After a shot, the tracker ignores more shots for 25 ms instead of 100 ms, so fast follow-up shots count. A tracker that already has saved settings keeps its own time until you change it or load the defaults.

@@ -743,6 +743,12 @@ impl ExposureControl {
         self.has.is_some() || self.supported == Some(false)
     }
 
+    /// Whether the tracker's auto exposure is known to be off.
+    #[must_use]
+    pub const fn is_auto_off(&self) -> bool {
+        matches!(self.auto, Some(false))
+    }
+
     /// Whether the tracker has its group's exposure.
     #[must_use]
     pub fn is_on_group(&self) -> bool {

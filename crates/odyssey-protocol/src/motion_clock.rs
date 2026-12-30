@@ -5,10 +5,6 @@ use core::cell::Cell;
 /// A larger step than this means that one of the clocks restarted.
 const JUMP_US: i32 = 50_000;
 
-/// How much faster than the sensor's clock the chip's clock may run: a 32nd, or 3%. A sensor
-/// without a crystal can be off by 1% to 2%.
-const MAX_DRIFT: u32 = 32;
-
 #[derive(Clone, Copy, Debug)]
 struct Pair {
     sample_end: u32,
@@ -25,6 +21,10 @@ struct Pair {
 pub struct MotionClock(Cell<Option<Pair>>);
 
 impl MotionClock {
+    /// How much faster than the sensor's clock another clock may run: a 32nd, or 3%. A sensor
+    /// without a crystal can be off by 1% to 2%.
+    pub const MAX_DRIFT: u32 = 32;
+
     /// Notes that a sample which ends at `sample_end` on the sensor's clock was read at `read_at`
     /// on the chip's.
     ///
@@ -36,7 +36,7 @@ impl MotionClock {
                 let change = offset.wrapping_sub(last.offset) as i32;
                 // A read can only be late, and then the offset looks too large. So it follows a
                 // smaller one at once, and a larger one no faster than the clocks can drift.
-                let drift = (sample_end.wrapping_sub(last.sample_end) / MAX_DRIFT) as i32;
+                let drift = (sample_end.wrapping_sub(last.sample_end) / Self::MAX_DRIFT) as i32;
                 if change.unsigned_abs() > JUMP_US.unsigned_abs() {
                     offset
                 } else {

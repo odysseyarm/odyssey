@@ -14,7 +14,7 @@ mod hub_manager;
 pub(crate) mod image_stream;
 mod link_health;
 mod manager;
-mod marker_hint_sender;
+mod marker_hints;
 mod messages;
 pub(crate) mod native_ble;
 mod netcore_probe;

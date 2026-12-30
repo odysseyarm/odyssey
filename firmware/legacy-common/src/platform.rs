@@ -135,6 +135,10 @@ pub trait Platform {
         false
     }
 
+    /// Takes in how fast the tracker turns, in radians a second. A board that can turn itself off
+    /// finds out from this whether somebody uses it.
+    fn measured_turning(_rate: f32) {}
+
     /// Sets pending ship-mode state before legacy ATS resets for power-off.
     fn set_pending_ship_flag() -> bool {
         false

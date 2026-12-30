@@ -10,6 +10,7 @@ use embassy_nrf::twim::Twim;
 use embassy_time::{Delay, Duration, Ticker, Timer};
 use npm1300_rs::NPM1300;
 use nrf_fuel_gauge as fg;
+pub use tracker_link::unused::measured as measured_turning;
 use tracker_link::unused::{LastUse, Uses};
 
 use crate::pmic_leds::{BatteryLevel, LedState, PMIC_LEDS, PmicLedsHandle};

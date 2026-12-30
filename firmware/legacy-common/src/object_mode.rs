@@ -550,6 +550,7 @@ async fn imu_loop<P: Platform>(
         let gz = (gyr_transformed[2] as f32 / P::GYRO_LSB_PER_DPS) * DEG_TO_RAD;
 
         let gyro = Vector3::new(gx, gy, gz);
+        P::measured_turning(gyro.magnitude());
         let batch = motion.borrow_mut().push(ts_micros, accel, gyro);
         if let Some(batch) = batch
             && streams_on().imu

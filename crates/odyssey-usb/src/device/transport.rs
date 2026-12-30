@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use odyssey_protocol::v1::frame::{Decode, Item, Message, Reader, Writer};
 use odyssey_protocol::v1::{Channel, ReportSupport};
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
@@ -126,6 +127,15 @@ impl TransferTx {
             .send(transfer)
             .await
             .map_err(|_closed| Error::Closed)
+    }
+
+    /// Returns [`Error::Busy`] instead of waiting for room.
+    pub(super) fn try_send<M: Message>(&self, message: &M) -> Result<()> {
+        let transfer = self.encode(message)?;
+        self.writer.try_send(transfer).map_err(|error| match error {
+            TrySendError::Full(_) => Error::Busy,
+            TrySendError::Closed(_) => Error::Closed,
+        })
     }
 
     pub(super) fn with_limit(&self, limit: usize) -> Self {
