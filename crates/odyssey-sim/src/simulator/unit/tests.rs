@@ -1,7 +1,7 @@
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::v1::{
-    BondRecord, BondRef, ConfigId, ConfigValue, OtaRequest, PairingStart, StreamUpdate,
-    TrackingExposure, Vendor, VendorData,
+    BondRecord, BondRef, ConfigId, ConfigValue, OtaRequest, PairingStart, Stream, StreamAction,
+    StreamUpdate, TrackingExposure, Vendor, VendorData,
 };
 use odyssey_protocol::{DATA_SCHEMA_HASH, MarkersReport, WriteRegister};
 use tokio::sync::broadcast;
@@ -190,7 +190,8 @@ fn ask(
     transfers: &mut mpsc::Receiver<ToHost>,
     request: Request,
 ) -> Vec<UnitMsg> {
-    if !model.units[&UNIT_UUID].usb_host.negotiated && !matches!(&request, Request::Hello(_)) {
+    let unit = &model.units[&UNIT_UUID];
+    if !unit.negotiated(unit.usb_link()) && !matches!(&request, Request::Hello(_)) {
         model.unit_transfer(
             UNIT_UUID,
             &encode_request(1, Request::Hello(HostHello::TO_TRACKER)),
@@ -323,7 +324,7 @@ fn incompatible_hello_blocks_control_until_compatible_hello() {
         .expect("unnegotiated stream is refused");
     let messages = read_all::<UnitMsg>(&transfer);
     assert!(matches!(answered(&messages), Err(Error::Unsupported)));
-    assert!(!model.units[&UNIT_UUID].streams(Stream::Imu));
+    assert!(!model.units[&UNIT_UUID].wanted().imu);
 
     let messages = ask(
         &mut model,
@@ -651,7 +652,7 @@ fn a_unit_answers_exactly_the_requests_it_lists() {
             assert_eq!(listed.contains(&key), !refused, "{name}");
         }
 
-        let hello = model.units[&UNIT_UUID].hello(Link::Usb);
+        let hello = model.units[&UNIT_UUID].hello(model.units[&UNIT_UUID].usb_link());
         let hint_key = rpc::endpoint_key::<rpc::tracker_endpoints::MarkerHintEp>();
         assert_eq!(
             hello.capabilities.contains(Capabilities::MARKER_HINT),

@@ -240,8 +240,9 @@ starting values that have not been tested with players.
 4. When the last creature falls, the braziers light up and three pedestals rise. The first shot at a
    prize takes it for the whole group, and the others sink.
 5. Two doors show what lives behind them. The fourth room has only the gate to the jailer.
-6. After 30 seconds without a choice, the game takes the first prize or the first door. A run that
-   everyone has left then ends by itself.
+6. After 30 seconds without a choice, the game takes the first prize or the first door. A run
+   whose players do not shoot then ends by itself. While nobody can play, it waits instead, as
+   every game does.
 
 `within_room` in `src/window.rs` limits how far the view moves in a dark room, so that every
 attacker, every door, and the jailer stay on the screen. A test checks this for windows from 9:16 to
@@ -287,7 +288,8 @@ edge. In the room of the jailer, it is written at the bottom.
 A run follows how well the group plays, so that beginners reach the later rooms and good players
 have to hurry. The group has a pace, which starts at 1.
 
-- Each lost heart makes it 1.2 times as long, up to 1.8.
+- Each lost heart makes it 1.2 times as long, up to 1.8. When a late report shows that a shot
+  stopped the attack in time, the group gets the heart and the old pace back.
 - Each room that the group clears without losing a heart shortens it to 0.8 times, down to 0.7.
 - The time to stop an attack and the time between attacks are multiplied by the pace. The clip of
   the jailer's attack plays faster or slower to match.

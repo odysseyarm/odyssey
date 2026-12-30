@@ -119,8 +119,8 @@ libraries. Each board resolves its own Cargo graph, so nRF52840 and nRF5340 HAL 
 unify across applications.
 
 - `donger-common` holds what every tracker does the same way: the USB connection state, the host's
-  `Hello`, the report streams, and how settings are stored. Its `atslite` feature is for nRF5340
-  boards only.
+  `Hello`, and how settings are stored. Its `atslite` feature is for nRF5340 boards only. Which
+  host gets the reports is decided in `odyssey-protocol`, so that the simulator runs it too.
 - `atslite-common` is an nRF5340 application-core library: network core, power management,
   settings, and dual-core OTA flash backend. nRF52840 boards must not depend on it.
 - `tracker-link` is the Bluetooth side of both ATS Lite trackers: advertising, pairing and the

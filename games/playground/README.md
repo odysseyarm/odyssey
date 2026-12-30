@@ -3,18 +3,18 @@
 The `games/playground/` directory contains Odyssey Playground, one app that holds small
 games for Odyssey trackers, and a shooting range. Skim and Steady take place in a lagoon
 behind the glass of the player's screen. Any number of people can play. Choose **Play**
-to pick a game:
+to pick a game, and press **Esc** to leave it:
 
 - **Skim** is a 60-second round. Targets float, sink, hide behind pillars, or show only
-  in the water's reflection.
+  in the water's reflection. A group gets more targets, but none behind the pillars.
 - **Steady** gives each player ten shots at their own ringed plate. Rings score from 1
   to 10. The round ends when everyone has shot, or when nobody has shot for 30 seconds.
   Plates are sized from the calibrated screen and the player who stands farthest away.
   Players share a plate only when their own would be too small.
 - **Dungeon** is a run through five dark rooms that everyone plays together. Each tracker has
   a gun light. Clear a room, shoot one of three prizes, and shoot a door to choose the next
-  room. When a ring closes around an attacker, shoot it to stop the attack. The group shares
-  its hearts, and starts with five. The jailer waits in the last room. Break the three
+  room. When a ring closes around an attacker, shoot the attacker to stop it. The group
+  shares its hearts, and starts with five. The jailer waits in the last room. Break the three
   locks on its cage, and then shoot its head. The rooms are different in every run.
 - **Sewer** is a run through five dark tunnels, with the same prizes, hearts, and rings as
   Dungeon. Rats come out of the pipes, roaches crawl on the arch, and worms rise where rings
@@ -46,9 +46,13 @@ nix develop ../..#games --command cargo run
 
 The game has not been built on macOS.
 
-The game connects to Odyssey Desktop when it is running and calibrated. To play with the
-mouse, turn on **Mouse joins as a player** in the settings. While no tracker plays, press
-**A** and **D** to lean.
+The game connects to Odyssey Desktop when it is running and calibrated. A tracker joins with
+its first aim at the screen, and leaves a minute after its last. To play with the mouse,
+turn on **Mouse joins as a player** in the settings. While no tracker plays, press **A** and
+**D** to lean.
+
+A game waits while nobody can play it, such as when a battery is empty. After two minutes, it
+goes back to the menu.
 
 Ray tracing needs a GPU and driver with ray query support. The game uses plain
 rendering on other GPUs. To log how long the GPU spends on each frame, add `-- --timing`

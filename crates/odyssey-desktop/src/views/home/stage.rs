@@ -227,6 +227,10 @@ impl HomeView {
                         format!("{name} sends no aim data"),
                         "Turn it off, then turn it on again. If that doesn't help, open its settings.",
                     ),
+                    TrackerStatus::DongleOutdated => (
+                        "Update the dongle".into(),
+                        "Your tracker connects through it, and its firmware is too old for this version of Odyssey.",
+                    ),
                     TrackerStatus::Refused => (
                         format!("Odyssey can't connect to {name}"),
                         "Its settings say what to do.",
@@ -236,12 +240,18 @@ impl HomeView {
                         "This version of Odyssey can't aim with its firmware.",
                     ),
                 };
-                let fix = tracker.filter(|_| status != TrackerStatus::Offline);
-                let open = fix.map(|uuid| {
-                    main("open-tracker", "Open tracker").on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(HomeEvent::Tracker(uuid))),
-                    )
-                });
+                let open = match status {
+                    TrackerStatus::Offline => None,
+                    TrackerStatus::DongleOutdated => Some(
+                        main("open-devices", "Open Devices")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Devices))),
+                    ),
+                    _ => tracker.map(|uuid| {
+                        main("open-tracker", "Open tracker").on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(HomeEvent::Tracker(uuid))),
+                        )
+                    }),
+                };
                 (title, text.into(), open.into_iter().collect())
             }
             Step::MoveTracker => {

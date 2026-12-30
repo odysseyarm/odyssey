@@ -3,15 +3,15 @@
 
 mod clays;
 mod diagram;
-mod roster;
 mod rules;
+mod shells;
 mod stand;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 pub(crate) use clays::{CLAYS, Clays};
-pub(crate) use roster::Roster;
 pub(crate) use rules::{Load, Phase, Round, STAGES};
+pub(crate) use shells::Shells;
 
 use self::rules::{Event, Pattern, TARGET};
 use crate::curtain::{self, Curtain};

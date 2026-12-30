@@ -35,7 +35,8 @@ impl VmConnectionInfo {
             Some(uuid),
             Session::Ready { hello, .. }
             | Session::UpdateOnly { hello, .. }
-            | Session::DfuOnly { hello },
+            | Session::DfuOnly { hello }
+            | Session::DongleUpdateRequired { hello },
         ) = (expected, &session)
             && hello.serial != uuid
         {

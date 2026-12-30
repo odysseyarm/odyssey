@@ -40,9 +40,11 @@ mod config;
 mod dongle;
 mod hello;
 mod limits;
+mod links;
 mod ota;
 mod report_kind;
 mod storage;
+mod streams;
 mod tracker;
 mod vendor;
 
@@ -73,7 +75,9 @@ pub use limits::{
     BLE_SDU, DONGLE_RX, DONGLE_TX, EP0_TRANSFER, MAX_HELLO_TRANSFER, MAX_MESSAGE,
     MAX_RELAYED_TRANSFER, UNIT_USB_RX,
 };
+pub use links::{Link, PerLink};
 pub use ota::{MAX_OTA_DATA, MAX_OTA_FRAME, OtaRequest, OtaStatus};
 pub use report_kind::{ReportKind, ReportSupport};
+pub use streams::{StreamSet, Streams};
 pub use tracker::{HostMsg, Prop, Request, Response, StreamUpdate, TrackingExposure, UnitMsg};
 pub use vendor::{Vendor, VendorData};

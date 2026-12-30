@@ -1,6 +1,6 @@
 //! Traits each board crate (legacy-vm, legacy-atslite) implements so the core
 //! logic here stays board-independent.
-pub use donger_common::links::Link;
+pub use odyssey_protocol::v1::Link;
 
 use crate::odyssey_protocol::v1::{Capabilities, HostMsg, Request, UnitMsg};
 use crate::odyssey_protocol::{FirmwareVersion, ProductId};

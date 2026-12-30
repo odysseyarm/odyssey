@@ -44,21 +44,40 @@ over bright and dark scenes.
   to do, and how long it lasts. Make the whole card the button.
 - A shot counts at the moment the trigger broke, as
   [Scoring shots](../sdk/shots.md) describes. Do not score the latest aim.
+- Take no shots from trackers in the first 0.7 seconds of a page or a game (starting value).
+  Players still fire at what was there before, and would press a button that they have not
+  read. The mouse and the keyboard work at once.
+- When the time of a game is up, say so for 2 seconds before the results (starting value). Count
+  the shots that were fired in time and reported late.
 - The mouse always works menus. During play, it is a player only when a setting,
   off by default, says so. It never takes the place of a tracker that can't play.
 - When nobody can play, say why and what to do, on the page where players choose a
   game and over a running game.
+- Stop the clock of a game while nobody can play it, so that an empty battery does not cost a
+  run. Say that the game waits. After 120 seconds (starting value), leave it as Escape does.
 - The mouse never shares a score with a tracker.
+- Say on the screen during a game which key leaves it. Do not make it a button, because a stray
+  shot would hit it.
 
 ## Players
 
 - Do not limit the number of players. Lay out scores so that they wrap.
+- Count a tracker as a player from its first aim at the screen until 60 seconds after its last
+  (starting value). A tracker that lies on a table or charges is connected too, and nobody should
+  wait for it. A player who only lowers the ATS stays a player.
 - Keep points, streak, and accuracy per player. One player's miss never affects
   another player.
+- When players share targets, let a shot score a target that another player hit up to 0.3 seconds
+  before. That is how late a report can be, and nobody can see a hit that soon. Count a target once
+  for each player.
+- Show more shared targets to a group, so that nobody has to wait for one. Skim shows (n + 1) / 2
+  times as many for n players, but at most 3 times (starting values).
 - Take player colors from `--oa-player-1` to `--oa-player-4`, in the order the
   trackers connect. A mouse that plays next to trackers is white. Show the player's
   name wherever color identifies them, because colors repeat after four players.
-- A tracker that disconnects during a round keeps its score.
+- When several people play, number them in the order they join. Show the number beside the score and
+  on the crosshair. Nobody's number or place in the list changes during a game.
+- A tracker that disconnects during a round keeps its score, its number, and its place.
 - When players can get in each other's way, give each one their own target and put
   their name, score, and remaining shots under it.
 - If players must share a target, say so on its label and list everyone with their own
@@ -67,7 +86,8 @@ over bright and dark scenes.
 - Size precision targets by the angle they cover from where the farthest player
   stands, using the width of the calibrated screen. Make each scoring ring at least
   4 MOA wide (tentative), and aim for 8 MOA (starting value).
-- Keep the layout for the whole round, even when a player steps back or joins.
+- Lay out the targets again when a player joins before the first shot of a round. After it, keep
+  the layout, even when a player steps back or joins.
 
 ## ParaLXR
 
@@ -250,8 +270,8 @@ A dark scene shows off the gun light: the place a player aims at is the place th
 - Between fights, move the scene straight toward the player. Do not turn it or tilt it. With
   reduced motion, fade to the next place.
 - Let the player choose a way by shooting a door or a sign. Give each way the size of a button.
-- Choose for the group after 30 seconds without a shot (starting value), so that a run that
-  everyone has left does not wait forever.
+- Choose for the group after 30 seconds without a shot (starting value), so that a run does not
+  wait forever for players who are there but do not shoot.
 - A run ends within 10 minutes (starting value), because the player stands and holds a gun.
 - Build random rooms from a seed, as in [Tests](#tests), so that a run can be repeated.
 

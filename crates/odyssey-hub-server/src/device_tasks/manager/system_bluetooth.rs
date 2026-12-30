@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use eros::Context as _;
 use odyssey_hub_common::device::Device;
-use odyssey_protocol::v1::Capabilities;
+use odyssey_protocol::v1::{Capabilities, Hello};
 use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
@@ -19,7 +19,7 @@ use tracing::{Instrument as _, debug, info, warn};
 
 use crate::device_list::Finder;
 use crate::device_tasks::connection::{
-    Connection, Unserved, classify, radio_device, unserved_radio_device,
+    Connection, Unserved, classify, radio_device, schema_gate, unserved_radio_device,
 };
 use crate::device_tasks::context::{DeviceAddress, DeviceTaskContext};
 use crate::device_tasks::device_handles::DeviceHandles;
@@ -224,32 +224,34 @@ async fn register(
         .context("Opening the L2CAP channels failed")?;
     let (vm_device, hello) = match connected {
         Connection::Ready { device, hello } => (device, hello),
-        Connection::Unserved(kind, _) => {
-            list_unserved(address, kind, context, unserved).await;
+        Connection::Unserved(kind, hello) => {
+            list_unserved(address, kind, hello.as_deref(), context, unserved).await;
             return Ok(Outcome::Listed);
         }
     };
-    let update_only = !hello.protocol_compatibility().is_eq();
 
     context.reported_name(&vm_device, address).await;
     let name = context.remembered_name(address).await;
     let availability = crate::device_tasks::availability::for_link(&vm_device, &hello).await;
-    let device = radio_device(&hello, update_only, name, availability);
+    let device = radio_device(
+        &hello,
+        schema_gate(hello.serial, &hello),
+        name,
+        availability,
+    );
     let owner = Owner::default();
     let links = Links::over_radio(Radio {
         link: Link::new(vm_device.clone()),
         owner: Arc::clone(&owner),
         // Control frames ride the packet link for units that carry them.
-        controls: !update_only && hello.capabilities.contains(Capabilities::DEVICE_CONTROL),
+        controls: hello.capabilities.contains(Capabilities::DEVICE_CONTROL),
         dongle: None,
     });
     let Ok(commands) = handles.start(context, device, links).await else {
         return Ok(Outcome::ServedElsewhere);
     };
     // No cable, so the net core and the bootloader can only be read over this link.
-    if !update_only {
-        spawn_packet_probes(&commands.downgrade(), &vm_device);
-    }
+    spawn_packet_probes(&commands.downgrade(), &vm_device);
     Ok(Outcome::Linked(Registered {
         vm_device,
         owner,
@@ -257,17 +259,17 @@ async fn register(
     }))
 }
 
-/// Lists a unit that answered but is not served. Without a `Hello` its BLE address is the only
-/// identity it offers.
+/// Lists a unit that is not served, with what its `Hello` said.
 async fn list_unserved(
     address: DeviceAddress,
     kind: Unserved,
+    hello: Option<&Hello>,
     context: &DeviceTaskContext,
     unserved: &UnservedUnits,
 ) {
     warn!("System Bluetooth unit {address:02x?} is {kind:?}; listing it without control");
     let name = context.remembered_name(address).await;
-    let device = unserved_radio_device(address, name, kind);
+    let device = unserved_radio_device(address, name, kind, hello);
     // Queued before a scan can find the unit here, so that its Disconnect can't come first.
     let announcement = context.reserve_message().await;
     let mut unserved = unserved.lock();
@@ -304,7 +306,8 @@ mod tests {
 
         let mut listing = pin!(list_unserved(
             address,
-            Unserved::UpdateRequired,
+            Unserved::ConnectOverUsb,
+            None,
             &context,
             &unserved
         ));

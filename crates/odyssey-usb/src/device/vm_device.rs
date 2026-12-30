@@ -93,11 +93,6 @@ pub(super) struct Core {
 }
 
 impl Core {
-    /// Whether the link carries nothing but updates, whatever the unit's version is.
-    fn updates_only(&self) -> bool {
-        self.kind.updates() == Updates::OverLinkOnly
-    }
-
     /// The sender, limited to what the peer announced it accepts.
     fn sender(&self) -> TransferTx {
         match self.hello.get() {
@@ -108,7 +103,6 @@ impl Core {
 
     /// Sends `body` and waits for its response, `timeout` for both together.
     async fn request_within(&self, body: Request, timeout: Duration) -> Result<Response> {
-        self.check_request(&body)?;
         self.requests
             .exchange(body.key(), timeout, async |id| {
                 self.sender().send(&HostMsg::Request { id, body }).await
@@ -130,7 +124,6 @@ impl Core {
 
     /// Sends a request whose answer nobody awaits.
     pub(super) async fn send_detached(&self, body: Request) -> Result<()> {
-        self.check_request(&body)?;
         let id = self.requests.detached_id();
         tokio::time::timeout(
             REQUEST_TIMEOUT,
@@ -138,16 +131,6 @@ impl Core {
         )
         .await
         .map_err(|_elapsed| Error::Timeout(REQUEST_TIMEOUT))?
-    }
-
-    fn check_request(&self, request: &Request) -> Result<()> {
-        if self.hello.get().is_some_and(|hello| {
-            (self.updates_only() || !hello.protocol_compatibility().is_eq())
-                && !request.allowed_for_update()
-        }) {
-            return Err(Error::UpdateRequired);
-        }
-        Ok(())
     }
 
     /// Like [`Self::request_within`], but sends `body` up to `attempts` times until an answer
@@ -288,7 +271,7 @@ impl VmDevice {
         };
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
-        Ok(judge(device, hello, kind.updates()))
+        Ok(judge(device, hello, Updates::None))
     }
 
     /// Opens a simulated unit over in-process channels of whole transfers, with the descriptor
@@ -389,7 +372,13 @@ impl VmDevice {
     /// transport errors.
     pub async fn open_via_mux(mux: MuxDevice, unit: [u8; 6]) -> Result<Session> {
         debug!("VmDevice::open_via_mux() for {}", HexAddress(unit));
-        Self::open(Transport::relay(mux, unit)).await
+        let dongle_is_current = mux.hello().protocol_compatibility().is_eq();
+        Ok(match Self::open(Transport::relay(mux, unit)).await? {
+            Session::Ready { hello, .. } if !dongle_is_current => {
+                Session::DongleUpdateRequired { hello }
+            }
+            session => session,
+        })
     }
 
     /// Opens a link straight to the unit with BLE address `address` over the host's own
@@ -425,12 +414,6 @@ impl VmDevice {
     #[must_use]
     pub fn link_name(&self) -> &'static str {
         self.core.kind.name()
-    }
-
-    /// Whether the link can carry normal control and report traffic.
-    #[must_use]
-    pub fn control_ready(&self) -> bool {
-        !self.core.updates_only() && self.hello().protocol_compatibility().is_eq()
     }
 
     /// How the unit's data-schema hash compares with this build's. The caller decides what a
@@ -488,9 +471,6 @@ impl VmDevice {
     /// # Errors
     /// Returns transport or unexpected-reply errors from endpoint discovery.
     pub async fn supports_nrf_dfu(&self) -> Result<bool> {
-        if !self.control_ready() {
-            return Ok(false);
-        }
         let dfu_key = odyssey_protocol::v1::rpc::endpoint_key::<
             odyssey_protocol::v1::rpc::tracker_endpoints::NrfDfuEp,
         >();

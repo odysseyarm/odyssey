@@ -17,9 +17,10 @@ use crate::game::{Action, Screen};
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
 use crate::players::{Hub, Mouse, ReadInput, Shooter, Shot, Target, Tracker, Zero, aims};
 use crate::range::{Command, Hits, Place, Range, Targets};
+use crate::roster::Roster;
 use crate::rules::{Mode, ROUND_SECONDS, Round, STEADY_SHOTS, Score};
 use crate::settings::{Setting, Settings};
-use crate::shotgun::{self, CLAYS, Clays, Load, Roster, STAGES};
+use crate::shotgun::{self, CLAYS, Clays, Load, STAGES, Shells};
 use crate::theme::{self, Fonts};
 use crate::trace::Supported;
 use crate::window::{Pane, aspect, screen_point};
@@ -46,6 +47,7 @@ pub(crate) struct Choice {
 #[derive(Component, Clone, Copy)]
 enum Live {
     Clock,
+    /// The seconds until the start, and later that the time is up.
     Countdown,
     Score(Shooter),
     /// Shots left in Steady, or how it ended.
@@ -272,11 +274,14 @@ struct Layout {
     target: Target,
     /// The game knows where its window is.
     placed: bool,
-    /// Somebody can play.
-    played: bool,
+    /// Why nobody plays the game.
+    nobody: Option<Notice>,
     screens: [bool; ScreenId::COUNT],
     trackers: Vec<(String, bool, DeviceGate)>,
-    players: Vec<Shooter>,
+    /// The players of the game that runs, with their numbers.
+    players: Vec<(Shooter, Option<usize>)>,
+    /// Everyone on the range. Its controls stay in place while a tracker is not aimed.
+    invited: Vec<Shooter>,
     /// Empty outside a round of Steady.
     plates: Vec<Plate>,
     range: Range,
@@ -503,38 +508,29 @@ enum Game<'a> {
 }
 
 impl<'a> Game<'a> {
-    fn roster(self) -> Option<&'a Roster> {
+    fn roster(self) -> &'a Roster {
         match self {
-            Self::Paper(round) => Some(&round.roster),
-            Self::Clays(clays) => Some(&clays.roster),
+            Self::Round(round) => &round.roster,
+            Self::Run(run) => &run.group.roster,
+            Self::Paper(round) => &round.roster,
+            Self::Clays(clays) => &clays.roster,
+        }
+    }
+
+    fn shells(self) -> Option<&'a Shells> {
+        match self {
+            Self::Paper(round) => Some(&round.shells),
+            Self::Clays(clays) => Some(&clays.shells),
             Self::Round(_) | Self::Run(_) => None,
         }
     }
 
-    fn scores(self) -> &'a [Score] {
-        match self {
-            Self::Round(round) => &round.scores,
-            Self::Run(run) => &run.group.scores,
-            Self::Paper(round) => &round.roster.scores,
-            Self::Clays(clays) => &clays.roster.scores,
-        }
-    }
-
     fn points(self, shooter: Shooter) -> String {
-        let score = self.scores().iter().find(|score| score.shooter == shooter);
+        let score = self.roster().score_of(shooter);
         let points = score.map_or(0, |score| score.points);
         match (self, score.map_or(1, Score::multiplier)) {
             (Self::Round(_), times) if times > 1 => format!("{points} ×{times}"),
             _ => points.to_string(),
-        }
-    }
-
-    /// Tells players apart when there are several.
-    fn number(self, shooter: Shooter) -> Option<usize> {
-        match self {
-            Self::Round(round) => round.number(shooter),
-            Self::Run(_) => None,
-            Self::Paper(_) | Self::Clays(_) => self.roster()?.number(shooter),
         }
     }
 
@@ -563,11 +559,6 @@ fn rebuild(
     mut built: Local<Option<Layout>>,
 ) {
     let game = played.current();
-    let scores = match game {
-        // The range is not a game, so what was played before it does not matter there.
-        Some(game) if *screen.get() != Screen::Range => game.scores(),
-        _ => &[],
-    };
     let steady = played
         .round
         .as_deref()
@@ -589,14 +580,21 @@ fn rebuild(
         desktop: hub.desktop,
         target: hub.target,
         placed: hub.pane != Pane::Unknown,
-        played: !hub.present(&settings).is_empty(),
+        nobody: nobody(&hub, &settings).filter(|_| screen.traits().game),
         screens: hub.calibrated(),
         trackers: hub
             .trackers
             .iter()
             .map(|t| (hub.name(Shooter::Tracker(t.uuid)), t.wireless, t.gate))
             .collect(),
-        players: players(&hub, &settings, scores),
+        players: match game.filter(|_| screen.traits().game).map(Game::roster) {
+            Some(roster) => roster
+                .players()
+                .map(|player| (player, roster.number(player)))
+                .collect(),
+            None => Vec::new(),
+        },
+        invited: hub.invited(&settings),
     };
     if built.as_ref() == Some(&layout) {
         return;
@@ -646,24 +644,38 @@ fn rebuild(
             Screen::Choose => choose(root, &mut ui, &hub),
         })
         .with_children(|root| {
-            // The range has it beside its controls.
-            let shows = layout.screen.traits().plays && layout.screen != Screen::Range;
-            if let Some(notice) = nobody(&hub, &settings).filter(|_| shows) {
+            // The range has both beside its controls.
+            if !layout.screen.traits().game {
+                return;
+            }
+            way_out(root, &ui);
+            if let Some(notice) = layout.nobody.clone() {
                 notice.show_over_game(root, &ui);
             }
         });
     *built = Some(layout);
 }
 
-/// The players in the HUD: everyone connected, and everyone with a score.
-fn players(hub: &Hub, settings: &Settings, scores: &[Score]) -> Vec<Shooter> {
-    let mut players = hub.present(settings);
-    for score in scores {
-        if !players.contains(&score.shooter) {
-            players.push(score.shooter);
-        }
-    }
-    players
+/// Says how to leave a game, which has no button for it that a stray shot could hit. The line fits
+/// above the scores, where no game draws anything.
+fn way_out(root: &mut ChildSpawnerCommands, ui: &Builder) {
+    root.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: vw(5.0),
+            top: vh(0.8),
+            padding: UiRect::axes(vh(1.2), vh(0.3)),
+            border_radius: BorderRadius::all(vh(1.0)),
+            ..default()
+        },
+        BackgroundColor(theme::BACKING),
+    ))
+    .with_child(ui.text(
+        "Press Esc to leave the game",
+        theme::CAPTION,
+        theme::FG_MUTED,
+        false,
+    ));
 }
 
 /// The name Odyssey Desktop gives a screen id.
@@ -703,16 +715,27 @@ fn problem(hub: &Hub, settings: &Settings) -> Option<Notice> {
 
 /// Why nobody can play the game that runs, or `None` while someone can.
 fn nobody(hub: &Hub, settings: &Settings) -> Option<Notice> {
-    let elsewhere = || Notice {
-        heading: "Aiming at another screen".into(),
+    if !hub.present(settings).is_empty() {
+        return None;
+    }
+    let heading = if hub.invited(settings).is_empty() {
+        "Aiming at another screen"
+    } else {
+        "Not aimed at the screen"
+    };
+    let aim = || Notice {
+        heading: heading.into(),
         step: "Aim at this screen to play.".into(),
     };
-    hub.present(settings)
-        .is_empty()
-        .then(|| problem(hub, settings).unwrap_or_else(elsewhere))
+    let Notice { heading, step } = problem(hub, settings).unwrap_or_else(aim);
+    Some(Notice {
+        heading,
+        step: format!("{step} The game waits for you.").into(),
+    })
 }
 
 /// A heading, and what to do about it.
+#[derive(PartialEq, Clone)]
 struct Notice {
     heading: Cow<'static, str>,
     step: Cow<'static, str>,
@@ -969,7 +992,7 @@ fn shotgun_hud(
     root: &mut ChildSpawnerCommands,
     ui: &Builder,
     hub: &Hub,
-    players: &[Shooter],
+    players: &[(Shooter, Option<usize>)],
     shared: &str,
 ) {
     scores(root, ui, hub, players, percent(32), true);
@@ -1261,7 +1284,7 @@ fn scores(
     root: &mut ChildSpawnerCommands,
     ui: &Builder,
     hub: &Hub,
-    players: &[Shooter],
+    players: &[(Shooter, Option<usize>)],
     width: Val,
     shells: bool,
 ) {
@@ -1273,7 +1296,7 @@ fn scores(
         ..row(1.0)
     })
     .with_children(|list| {
-        for shooter in players {
+        for (shooter, number) in players {
             // Small, because several rows of them must not reach the drawings below.
             let chip = Node {
                 padding: UiRect::axes(vh(1.8), vh(1.0)),
@@ -1283,7 +1306,15 @@ fn scores(
             list.spawn((chip, BackgroundColor(theme::BACKING)))
                 .with_children(|chip| {
                     let color = hub.color(*shooter);
-                    chip.spawn(ui.text(hub.name(*shooter), theme::CAPTION, color, true));
+                    chip.spawn(row(0.8)).with_children(|line| {
+                        let mut write = |text: String| {
+                            line.spawn(ui.text(text, theme::CAPTION, color, true));
+                        };
+                        if let Some(number) = number {
+                            write(number.to_string());
+                        }
+                        write(hub.name(*shooter));
+                    });
                     chip.spawn((
                         ui.text("0", theme::BODY * 1.5, theme::FG_STRONG, true),
                         Live::Score(*shooter),
@@ -1299,7 +1330,12 @@ fn scores(
     });
 }
 
-fn hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
+fn hud(
+    root: &mut ChildSpawnerCommands,
+    ui: &Builder,
+    hub: &Hub,
+    players: &[(Shooter, Option<usize>)],
+) {
     scores(root, ui, hub, players, Val::Auto, false);
     root.spawn(label(Node {
         align_self: AlignSelf::FlexStart,
@@ -1582,7 +1618,7 @@ fn quit(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
 }
 
 fn results(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, game: Game) {
-    let mut ranked = game.scores().to_vec();
+    let mut ranked = game.roster().scores().to_vec();
     ranked.sort_by_key(|score| std::cmp::Reverse(score.points));
     root.spawn(panel(Node {
         width: percent(100),
@@ -1701,7 +1737,7 @@ fn range_controls(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, 
         if let Some(problem) = problem(hub, &layout.settings) {
             problem.show(panel, ui, theme::CAPTION);
         }
-        for shooter in &layout.players {
+        for shooter in &layout.invited {
             panel.spawn(column(0.6)).with_children(|card| {
                 let name = hub.name(*shooter);
                 card.spawn(ui.text(name, theme::CAPTION, hub.color(*shooter), true));
@@ -1828,7 +1864,13 @@ fn count(number: u32, thing: &str) -> String {
     format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
 }
 
-fn refresh(hub: Res<Hub>, played: Played, hits: Res<Hits>, mut texts: Query<(&Live, &mut Text)>) {
+fn refresh(
+    hub: Res<Hub>,
+    screen: Res<State<Screen>>,
+    played: Played,
+    hits: Res<Hits>,
+    mut texts: Query<(&Live, &mut Text)>,
+) {
     let game = played.current();
     let (round, run) = (played.round.as_deref(), played.run.as_deref());
     for (live, mut text) in &mut texts {
@@ -1837,9 +1879,12 @@ fn refresh(hub: Res<Hub>, played: Played, hits: Res<Hits>, mut texts: Query<(&Li
                 let left = (ROUND_SECONDS - round.clock.max(0.0)).ceil() as u32;
                 format!("{}:{:02}", left / 60, left % 60)
             }),
-            Live::Countdown => round
-                .filter(|round| round.clock < 0.0)
-                .map(|round| format!("{:.0}", (-round.clock).ceil())),
+            Live::Countdown => round.and_then(|round| {
+                if round.time_up() {
+                    return Some("Time's up".into());
+                }
+                (round.clock < 0.0).then(|| format!("{:.0}", (-round.clock).ceil()))
+            }),
             Live::Score(shooter) => game.map(|game| game.points(shooter)),
             Live::Left(shooter) => round.map(|round| {
                 let winners = round.winners();
@@ -1851,8 +1896,10 @@ fn refresh(hub: Res<Hub>, played: Played, hits: Res<Hits>, mut texts: Query<(&Li
                     left => format!("{left} left"),
                 }
             }),
+            // The crosshairs stay in the menus and on the range, where the last game does not matter.
             Live::Number(shooter) => game
-                .and_then(|game| game.number(shooter))
+                .filter(|_| screen.traits().game)
+                .and_then(|game| game.roster().number(shooter))
                 .map(|number| number.to_string()),
             Live::Closing => game.and_then(Game::closing),
             Live::Tracker(shooter) => hub
@@ -1906,8 +1953,8 @@ fn refresh(hub: Res<Hub>, played: Played, hits: Res<Hits>, mut texts: Query<(&Li
                 Some(Game::Clays(clays)) => Some(clays.flight().name().into()),
                 Some(Game::Round(_) | Game::Run(_)) | None => None,
             },
-            Live::Shells(shooter) => game.and_then(Game::roster).map(|roster| {
-                let left = roster.left(shooter);
+            Live::Shells(shooter) => game.and_then(Game::shells).map(|shells| {
+                let left = shells.left(shooter);
                 format!("{} left", count(u32::from(left), "shell"))
             }),
             Live::Room => run.map(Run::place),
@@ -2100,6 +2147,7 @@ mod tests {
 
     use super::*;
     use crate::players::Glass;
+    use crate::roster::tests::players;
     use crate::rules::Rules;
 
     const RULES: Rules = Rules {
@@ -2152,18 +2200,24 @@ mod tests {
 
         let mouse = [Shooter::Mouse];
         let mut skim = Round::new(Mode::Skim, 1, RULES);
-        let score = Score::of(&mut skim.scores, Shooter::Mouse);
+        skim.roster.join(&mouse);
+        let score = skim.roster.score(Shooter::Mouse);
         (score.points, score.shots, score.hits, score.streak) = (700, 5, 5, 5);
+        let mut late = skim.clone();
+        late.advance(64.0);
         let mut steady = Round::new(Mode::Steady, 1, RULES);
-        steady.seat(vec![Shooter::Mouse, Shooter::Tracker([1; 6])], 1.0, None);
+        steady.seat(&[Shooter::Mouse, Shooter::Tracker([1; 6])], 1.0, None);
         let mut slow = steady.clone();
         slow.advance(28.0);
-        let mut run = Run::new(Site::Sewer, 1, 1);
-        run.advance(2.0, 1);
+        let mut run = Run::new(Site::Sewer, 1, &mouse);
+        run.advance(2.0, &mouse);
         let mut paper = shotgun::Round::new(Load::Slug, 1);
         paper.advance(2.0, &mouse);
+        let mut clays = Clays::new(1);
+        clays.roster.join(&mouse);
         let shown = [
             shown(Screen::Playing, skim.clone()),
+            shown(Screen::Playing, late),
             shown(Screen::Results, skim),
             shown(Screen::Playing, steady.clone()),
             shown(Screen::Playing, slow),
@@ -2172,27 +2226,28 @@ mod tests {
             shown(Screen::Results, run),
             shown(Screen::Shotgun, paper.clone()),
             shown(Screen::Results, paper),
-            shown(Screen::Shotgun, Clays::new(1)),
-            shown(Screen::Results, Clays::new(1)),
+            shown(Screen::Shotgun, clays.clone()),
+            shown(Screen::Results, clays),
         ];
         expect![[r#"
-            Mouse | 700 ×2 | 1:00 | 3
+            Mouse | 700 ×2 | 1:00 | 3 | Press Esc to leave the game
+            Mouse | 700 ×2 | 0:00 | Time's up | Press Esc to leave the game
             Skim results | Mouse | 700 | 100% accuracy | 0 in a row | 0 skip shots | Play again | Choose a game | Main menu
-            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | 3
-            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | Nobody is shooting. Ending in 5
+            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | 3 | Press Esc to leave the game
+            1 | Mouse | 0 | 10 left | 2 | Player 1 | 0 | 10 left | Nobody is shooting. Ending in 5 | Press Esc to leave the game
             Steady results | No shots fired | Play again | Choose a game | Main menu
-            Mouse | 0 | ♥♥♥♥♥ | Tunnel 1 of 5 | Shoot every creature
+            Mouse | 0 | ♥♥♥♥♥ | Tunnel 1 of 5 | Shoot every creature | Press Esc to leave the game
             You reached tunnel 1 of 5 | No shots fired | Play again | Choose a game | Main menu
-            Mouse | 0 | 2 shells left | Slug, target 1 of 4 | 64 yd
+            Mouse | 0 | 2 shells left | Slug, target 1 of 4 | 64 yd | Press Esc to leave the game
             Slug results | No shots fired | Play again | Choose a game | Main menu
-            Mouse | 0 | 2 shells left | Stand 1 of 5, one clay | Crosser
+            Mouse | 0 | 2 shells left | Stand 1 of 5, one clay | Crosser | Press Esc to leave the game
             Clays results | No shots fired | Play again | Choose a game | Main menu"#]].assert_eq(&shown.join("\n"));
     }
 
     #[test]
     fn a_new_page_shows_its_texts_at_once() {
         let mut steady = Round::new(Mode::Steady, 1, RULES);
-        steady.seat(vec![Shooter::Mouse], 1.0, None);
+        steady.seat(&[Shooter::Mouse], 1.0, None);
         let mut app = app(Screen::Playing);
         app.insert_resource(steady);
         let texts = texts(&mut app);
@@ -2236,15 +2291,50 @@ mod tests {
             let texts = texts(&mut app);
             let looking = texts.contains(&"Looking for Odyssey Desktop…".to_owned());
             assert_eq!(looking, !mouse_player, "{texts:?}");
-            assert_eq!(texts.contains(&"Mouse".to_owned()), mouse_player);
         }
+    }
+
+    #[test]
+    fn everyone_keeps_their_number_and_their_place_in_every_game() {
+        /// The start of the HUD, and the numbers of the crosshairs.
+        fn shown(screen: Screen, game: impl Resource) -> [String; 2] {
+            let mut app = app(screen);
+            let crosshair = |player| (Text::default(), Live::Number(player));
+            app.world_mut()
+                .spawn_batch(players(5).into_iter().map(crosshair));
+            app.insert_resource(game);
+            let hud = texts(&mut app)[..5 * 3].join(" ");
+            let mut numbers = app.world_mut().query_filtered::<&Text, Without<ChildOf>>();
+            let numbers: Vec<_> = numbers.iter(app.world()).map(|text| &*text.0).collect();
+            [hud, numbers.join(" ")]
+        }
+
+        let everyone = players(5);
+        // The first player has a score and is away. The second was away and comes back.
+        let play = |roster: &mut Roster| {
+            roster.join(&everyone);
+            roster.score(everyone[0]).count(100);
+            roster.join(&everyone[2..]);
+            roster.join(&[&everyone[2..], &everyone[1..2]].concat());
+        };
+        let mut skim = Round::new(Mode::Skim, 1, RULES);
+        play(&mut skim.roster);
+        let mut run = Run::new(Site::Dungeon, 1, &everyone);
+        play(&mut run.group.roster);
+        // The hub does not know these trackers, so they have the same name.
+        let hud = "1 Player 1 100 2 Player 1 0 3 Player 1 0 4 Player 1 0 5 Player 1 0";
+        assert_eq!(shown(Screen::Playing, skim.clone()), [hud, "1 2 3 4 5"]);
+        assert_eq!(shown(Screen::Dungeon, run), [hud, "1 2 3 4 5"]);
+        // The numbers of the last game mean nothing on the range.
+        assert_eq!(shown(Screen::Range, skim)[1].trim(), "");
     }
 
     #[test]
     fn the_range_lists_only_who_is_there() {
         let gone = Shooter::Tracker([1; 6]);
         let mut round = Round::new(Mode::Skim, 1, RULES);
-        Score::of(&mut round.scores, gone);
+        round.roster.score(gone);
+        round.roster.join(&[Shooter::Mouse]);
         for (screen, listed) in [(Screen::Playing, true), (Screen::Range, false)] {
             let mut app = app(screen);
             app.world_mut().resource_mut::<Settings>().mouse_player = true;

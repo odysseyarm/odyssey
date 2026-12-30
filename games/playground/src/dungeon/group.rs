@@ -1,7 +1,7 @@
 //! What the players carry from room to room, up to the last one.
 
 use crate::players::{LATEST, Shooter};
-use crate::rules::Score;
+use crate::roster::Roster;
 
 const HEARTS: u32 = 5;
 /// How much slower attacks get with a lost heart, and how much faster with a room without one.
@@ -26,9 +26,11 @@ pub(crate) struct Group {
     /// plays, so that beginners reach the later rooms and good players have to
     /// hurry. The hits that enemies take are divided by it.
     pub(super) pace: f32,
+    /// The pace before the last lost heart, for a stop that is reported late.
+    pub(super) before: f32,
     /// Fades from 1 to 0 after the group lost a heart.
     pub(crate) wound: f32,
-    pub(crate) scores: Vec<Score>,
+    pub(crate) roster: Roster,
 }
 
 impl Default for Group {
@@ -40,8 +42,9 @@ impl Default for Group {
             keys: 0,
             light: 0,
             pace: 1.0,
+            before: 1.0,
             wound: 0.0,
-            scores: Vec::new(),
+            roster: Roster::default(),
         }
     }
 }
@@ -59,13 +62,15 @@ impl Group {
     pub(super) fn hurt(&mut self) {
         self.hearts = self.hearts.saturating_sub(1);
         self.wound = 1.0;
+        self.before = self.pace;
         self.pace = (self.pace * SLOWER).min(PACE[1]);
     }
 
-    /// Gives back a heart, after a report shows that a shot stopped the attack in time.
+    /// Gives back a heart and the pace, after a report shows that a shot stopped the attack in time.
     pub(super) fn spare(&mut self) {
         self.hearts = (self.hearts + 1).min(self.most);
         self.wound = 0.0;
+        self.pace = self.before;
     }
 
     /// The group cleared a room without losing a heart.
@@ -75,8 +80,8 @@ impl Group {
 
     /// Hits that stop the attack of a strong enemy. Everyone in the group shoots once, and one of them
     /// twice. A slow pace asks for fewer, but a fast one never for more, because it leaves less time.
-    pub(super) fn guard(&self, players: usize) -> u32 {
-        let hits = players.max(1) as u32 + 1;
+    pub(super) fn guard(&self) -> u32 {
+        let hits = self.roster.size() as u32 + 1;
         self.scaled(hits).min(hits)
     }
 
@@ -92,6 +97,6 @@ impl Group {
 
     /// Counts a shot. One without points is a miss.
     pub(super) fn count(&mut self, by: Shooter, points: u32) {
-        Score::of(&mut self.scores, by).count(points);
+        self.roster.score(by).count(points);
     }
 }

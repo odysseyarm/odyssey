@@ -700,7 +700,7 @@ pub(super) mod tests {
                 rooms.push((ROOMS, Theme::Lair));
             }
             for (seed, (number, theme)) in rooms.repeat(8).into_iter().enumerate() {
-                let mut run = Run::new(site, 0, 1);
+                let mut run = Run::new(site, 0, &[]);
                 run.room = Room::new(site, number, theme, 12, &mut Dice::new(seed as u32));
                 run.room.prizes = Prize::ALL.to_vec();
                 let place = build(&mut app, &kits, |pieces, place| {

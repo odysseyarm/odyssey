@@ -249,6 +249,7 @@ fn gate_mark(gate: DeviceGate) -> Option<&'static str> {
         DeviceGate::SchemaMismatch => Some("needs update"),
         DeviceGate::NoUsbPermission => Some("needs USB permission"),
         DeviceGate::UsbInUse => Some("used by another program"),
+        DeviceGate::DongleUpdateRequired => Some("update its dongle"),
     }
 }
 
@@ -285,6 +286,9 @@ pub(crate) fn gate_message(gate: DeviceGate) -> Option<&'static str> {
         DeviceGate::Unknown => "Update the Odyssey app to use this device.",
         DeviceGate::NoUsbPermission => NO_USB_PERMISSION,
         DeviceGate::UsbInUse => USB_IN_USE,
+        DeviceGate::DongleUpdateRequired => {
+            "The dongle that this tracker uses has firmware that is too old for this version of the Odyssey app. Update the dongle on the Devices page."
+        }
     })
 }
 

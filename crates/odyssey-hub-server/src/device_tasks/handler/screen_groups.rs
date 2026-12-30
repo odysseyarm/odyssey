@@ -137,7 +137,7 @@ impl ScreenGroups {
             let _ = save(store).await;
         }
         self.exposure.connected();
-        if let Some(link) = link.filter(|link| link.control_ready()) {
+        if let Some(link) = link {
             while let Some(step) = self.exposure.next_step(self.clock.now()) {
                 match step {
                     Step::Remember(memory) => {
@@ -295,8 +295,7 @@ impl DeviceHandler {
     }
 
     fn can_change_exposure(&self) -> bool {
-        let link = self.links.in_use();
-        self.exposure_in_use().is_ok() && link.is_some_and(|link| link.device.control_ready())
+        self.exposure_in_use().is_ok() && self.links.in_use().is_some()
     }
 
     /// Brings the tracker in line with its group and says why it couldn't.

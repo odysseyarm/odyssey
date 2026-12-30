@@ -124,6 +124,9 @@ pub enum Error {
     /// The peer only speaks older wire protocols: update it through USB DFU.
     #[error("firmware uses an unsupported older wire protocol; update it over USB")]
     UpdateRequired,
+    /// The dongle that reaches the unit only speaks older wire protocols. The unit itself is fine.
+    #[error("the unit's dongle has firmware with an unsupported older wire protocol; update it")]
+    DongleUpdateRequired,
     /// The peer's minimum wire-protocol version exceeds the maximum supported by this build.
     #[error("firmware requires a newer Odyssey Desktop")]
     DesktopUpdateRequired,

@@ -479,7 +479,8 @@ pub(crate) fn burst(
     target: Target,
 ) {
     for (entity, _) in bodies.iter().filter(|(_, body)| body.id == target.id) {
-        commands.entity(entity).despawn();
+        // Two players can hit it in one frame.
+        commands.entity(entity).try_despawn();
     }
     for i in 0..14 {
         let a = i as f32 * 2.4;

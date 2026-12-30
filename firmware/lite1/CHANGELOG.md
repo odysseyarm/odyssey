@@ -33,7 +33,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - The tracker charges at full speed again after its USB cable is unplugged and plugged back in. Before, it took at most 100 mA from an ordinary USB port until it was restarted.
 - The tracker charges at full speed after a restart or an update while the charger is connected. Before, it took at most 100 mA until you plugged the cable in again.
 - The status light stays on when it changes from blinking to a solid color. Before, it could go dark.
-- Saving the settings reports a failure when the sensor's settings couldn't be read. Before, it reported success and saved only the others.
+- Saving the settings always saves the camera's settings as you set them. Before, they were read back from the camera, so saving during a camera preview could store the preview's settings, and a failed read saved only the others and still reported success.
 - Sensor registers that are changed while tracking always take effect, because the sensor is idle for the change.
 - Units with an ICM-42688-P motion sensor no longer lose a sample that arrives while the tracker reads the others.
 - The tracker answers that it is busy when it can't take another request yet. Before, it gave no answer, and the app waited in vain.

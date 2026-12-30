@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
+use odyssey_hub_common::device::{Device, DfuMode, EventsTransport, Transport};
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tracing::info;
 
@@ -38,7 +38,7 @@ impl Link {
 
     /// Whether reports can come over it.
     pub(super) fn can_stream(&self) -> bool {
-        self.device.control_ready() && !streams_refused(self.device.hello())
+        !streams_refused(self.device.hello())
     }
 
     /// Stops the streams of a link that is gone, without the Disable for each that their drop
@@ -213,11 +213,7 @@ impl Links {
             (Transport::UsbMux, EventsTransport::Bluetooth)
         };
         device.events_connected = link.can_stream();
-        device.gate = if link.device.control_ready() {
-            gate(link.device.hello())
-        } else {
-            DeviceGate::UpdateRequired
-        };
+        device.gate = gate(link.device.hello());
         device.availability = availability::cached(&link.device);
     }
 }

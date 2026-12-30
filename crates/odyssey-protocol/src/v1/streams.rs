@@ -3,12 +3,13 @@
 //! A host switches only its own streams. USB carries the reports once its host has switched one on,
 //! until the cable comes out, and BLE does otherwise. So a computer that only charges the unit
 //! takes nothing from the one on Bluetooth, which also gets its reports back after the cable is out.
+//! Trackers and the simulator share this rule.
 
-use odyssey_protocol::v1::{Error, Stream, StreamAction, StreamUpdate};
-
-use crate::links::{Link, PerLink};
+use super::{Error, Link, PerLink, Stream, StreamAction, StreamUpdate};
 
 /// The streams that are on for one host. All of them start off.
+///
+/// Since: Unreleased.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StreamSet {
     pub imu: bool,
@@ -28,6 +29,8 @@ struct HostStreams {
 }
 
 /// The streams of the host on each link.
+///
+/// Since: Unreleased.
 #[derive(Debug, Default)]
 pub struct Streams {
     hosts: PerLink<HostStreams>,
@@ -36,6 +39,8 @@ pub struct Streams {
 
 impl Streams {
     /// The streams of a unit that refuses [`Stream::Spots`].
+    ///
+    /// Since: Unreleased.
     pub fn without_spots() -> Self {
         Self {
             without_spots: true,
@@ -44,6 +49,8 @@ impl Streams {
     }
 
     /// What the host on `link` switched on.
+    ///
+    /// Since: Unreleased.
     pub fn on(&self, link: Link) -> StreamSet {
         self.hosts.get(link).on
     }
@@ -53,6 +60,8 @@ impl Streams {
     ///
     /// USB keeps them when its host stops every stream, because a host does that for a moment to
     /// change the settings.
+    ///
+    /// Since: Unreleased.
     pub fn report_link(&self, usb: Option<u32>, ble: u32) -> Link {
         usb.map(|generation| Link::Usb { generation })
             .filter(|&link| self.hosts.get(link).asked)
@@ -64,8 +73,11 @@ impl Streams {
     /// # Errors
     ///
     /// Returns [`Error::Unsupported`] for a stream or an action that this unit does not have.
+    ///
+    /// Since: Unreleased.
     pub fn update(&self, link: Link, update: StreamUpdate) -> Result<(), Error> {
-        info!("StreamUpdate: {:?}", update);
+        #[cfg(feature = "defmt")]
+        defmt::info!("StreamUpdate: {:?}", update);
         let mut host = self.hosts.get(link);
         let enable = match update.action {
             StreamAction::DisableAll => None,

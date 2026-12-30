@@ -12,6 +12,8 @@ pub(super) enum TrackerStatus {
     NeedsAttention,
     /// Plugged in, but the system doesn't let the hub open it.
     Refused,
+    /// It connects through a dongle that needs an update.
+    DongleOutdated,
     /// Selected, but the hub does not list it.
     Offline,
     /// The hub is unreachable, so its last device list may be stale.
@@ -31,6 +33,8 @@ impl TrackerStatus {
             DeviceGate::NoUsbPermission | DeviceGate::UsbInUse
         ) {
             Self::Refused
+        } else if device.gate == DeviceGate::DongleUpdateRequired {
+            Self::DongleOutdated
         } else if device.gate != DeviceGate::None
             || device.dfu == DfuMode::Bootloader
             || device.availability.tracking == Availability::Unavailable
@@ -49,6 +53,7 @@ impl TrackerStatus {
             Self::NoEvents => "No aim data",
             Self::NeedsAttention => "Needs update",
             Self::Refused => "Can't connect",
+            Self::DongleOutdated => "Dongle needs update",
             Self::Offline => "Offline",
             Self::Unknown => "Status unknown",
         }
@@ -243,6 +248,7 @@ mod tests {
         let bootloader = device(DeviceGate::None, DfuMode::Bootloader, true);
         let forbidden = device(DeviceGate::NoUsbPermission, DfuMode::None, false);
         let in_use = device(DeviceGate::UsbInUse, DfuMode::None, false);
+        let behind_old_dongle = device(DeviceGate::DongleUpdateRequired, DfuMode::None, false);
         let mut unsupported = ready.clone();
         unsupported.availability.tracking = Availability::Unavailable;
         for (device, hub_connected, want) in [
@@ -253,6 +259,11 @@ mod tests {
             (Some(&bootloader), true, TrackerStatus::NeedsAttention),
             (Some(&forbidden), true, TrackerStatus::Refused),
             (Some(&in_use), true, TrackerStatus::Refused),
+            (
+                Some(&behind_old_dongle),
+                true,
+                TrackerStatus::DongleOutdated,
+            ),
             (None, true, TrackerStatus::Offline),
             (Some(&ready), false, TrackerStatus::Unknown),
             (None, false, TrackerStatus::Unknown),
