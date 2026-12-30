@@ -7,7 +7,7 @@ use crate::ffi_common::{Device, ScreenInfo, TrackingEvent, uuid};
 
 /// Odyssey Desktop on this computer, as a `Session` sees it.
 ///
-/// Since: Unreleased.
+/// Since: UniFFI SDK 0.5.0.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Desktop {
     /// It isn't running. The session connects once it is.
@@ -19,7 +19,7 @@ pub enum Desktop {
 
 /// Something that happened once.
 ///
-/// Since: Unreleased.
+/// Since: UniFFI SDK 0.5.0.
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum SessionEvent {
     /// The trigger of a device broke. `aim` is where the device was aimed at that moment, not when
@@ -80,7 +80,7 @@ impl From<native::SessionEvent> for SessionEvent {
 /// A `device` argument is the UUID of a device from the list. Any other length than 6 bytes fails
 /// with `InvalidArgument`.
 ///
-/// Since: Unreleased.
+/// Since: UniFFI SDK 0.5.0.
 #[derive(uniffi::Object, Debug)]
 pub struct Session(Mutex<native::Session>);
 
@@ -92,7 +92,7 @@ impl Session {
     ///
     /// Returns `ConnectionFailure` if the operating system can't start a thread.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     #[uniffi::constructor]
     pub fn new() -> Result<Self, ClientError> {
         let session = native::Session::new().map_err(NativeError::from)?;
@@ -102,14 +102,14 @@ impl Session {
     /// Takes what is new since the last call. Call it once per frame. It never waits for Odyssey
     /// Desktop.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn update(&self) {
         self.0.lock().update();
     }
 
     /// Whether the session is connected, and why not.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn desktop(&self) -> Desktop {
         match self.0.lock().desktop() {
             native::Desktop::NotRunning => Desktop::NotRunning,
@@ -120,7 +120,7 @@ impl Session {
 
     /// The connected devices. Empty without a connection.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn devices(&self) -> Vec<Device> {
         let session = self.0.lock();
         session.devices().iter().cloned().map(Into::into).collect()
@@ -128,7 +128,7 @@ impl Session {
 
     /// The calibrated screens. Empty without a connection.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn screens(&self) -> Vec<ScreenInfo> {
         let session = self.0.lock();
         session.screens().iter().copied().map(Into::into).collect()
@@ -142,7 +142,7 @@ impl Session {
     ///
     /// Returns `InvalidArgument` if `device` isn't a UUID.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn aim(&self, device: Vec<u8>) -> Result<Option<TrackingEvent>, ClientError> {
         Ok(self.0.lock().aim(uuid(device)?).map(Into::into))
     }
@@ -155,7 +155,7 @@ impl Session {
     ///
     /// Returns `InvalidArgument` if `device` isn't a UUID.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn new_aims(&self, device: Vec<u8>) -> Result<Vec<TrackingEvent>, ClientError> {
         let session = self.0.lock();
         let aims = session.new_aims(uuid(device)?);
@@ -165,14 +165,14 @@ impl Session {
     /// How many aims the session has dropped since it started, because the app didn't call
     /// `update` for more than a second. It drops nothing else.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn dropped_aims(&self) -> u64 {
         self.0.lock().dropped_aims()
     }
 
     /// Takes the oldest event that the app hasn't taken yet. Call it until it returns nothing.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn next_event(&self) -> Option<SessionEvent> {
         self.0.lock().next_event().map(Into::into)
     }
@@ -187,7 +187,7 @@ impl Session {
     ///
     /// Returns `InvalidArgument` if `device` isn't a UUID.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn zero(&self, device: Vec<u8>, x: f32, y: f32) -> Result<(), ClientError> {
         self.0.lock().zero(uuid(device)?, x, y);
         Ok(())
@@ -201,7 +201,7 @@ impl Session {
     ///
     /// Returns `InvalidArgument` if `device` isn't a UUID.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn reset_zero(&self, device: Vec<u8>) -> Result<(), ClientError> {
         self.0.lock().reset_zero(uuid(device)?);
         Ok(())
@@ -215,7 +215,7 @@ impl Session {
     ///
     /// Returns `InvalidArgument` if `device` isn't a UUID.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.5.0.
     pub fn save_zero(&self, device: Vec<u8>) -> Result<(), ClientError> {
         self.0.lock().save_zero(uuid(device)?);
         Ok(())

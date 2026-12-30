@@ -72,7 +72,7 @@ pub enum Event {
 
 /// How a change to a device's zero ended.
 ///
-/// Since: Unreleased.
+/// Since: UniFFI SDK 0.5.0.
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum ZeroOutcome {
     Done,
@@ -272,7 +272,7 @@ pub enum AccessoryRadio {
 
 /// What `assign_accessory` has an accessory belong to.
 ///
-/// Since: Unreleased.
+/// Since: UniFFI SDK 0.5.0.
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum AccessoryAssignment {
     /// The device with this `Device.uuid`, for a shot sensor such as a dry fire magazine.

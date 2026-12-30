@@ -146,7 +146,7 @@ namespace OdysseyArm.HubClient
         /// were. An error is written, then the channel is completed. It needs the same Odyssey
         /// Desktop as <see cref="GetScreenList"/>.
         /// </summary>
-        /// <since>Unreleased.</since>
+        /// <since>UniFFI SDK 0.5.0.</since>
         public Task SubscribeScreenList(ChannelWriter<(uniffi.ScreenInfo[]?, uniffi.ClientException?)> channelWriter)
         {
             return Task.Run(async () =>
@@ -278,7 +278,7 @@ namespace OdysseyArm.HubClient
         /// earlier don't have this call, so it throws ClientException.RpcFailure with status code
         /// 12 (UNIMPLEMENTED).
         /// </summary>
-        /// <since>Unreleased.</since>
+        /// <since>UniFFI SDK 0.5.0.</since>
         public Task<uniffi.ScreenInfo[]> GetScreenList()
         {
             return _inner.GetScreenList();
@@ -288,7 +288,7 @@ namespace OdysseyArm.HubClient
         /// Has the accessory with this key in the accessory map belong to a device or a screen, or
         /// to nothing if assignment is null.
         /// </summary>
-        /// <since>Unreleased.</since>
+        /// <since>UniFFI SDK 0.5.0.</since>
         public Task AssignAccessory(ulong key, uniffi.AccessoryAssignment? assignment)
         {
             return _inner.AssignAccessory(key, assignment);
@@ -298,7 +298,7 @@ namespace OdysseyArm.HubClient
         /// Forgets the accessory with this key in the accessory map. To use it again, the user has
         /// to add it again.
         /// </summary>
-        /// <since>Unreleased.</since>
+        /// <since>UniFFI SDK 0.5.0.</since>
         public Task ForgetAccessory(ulong key)
         {
             return _inner.ForgetAccessory(key);
