@@ -26,9 +26,10 @@ const TRACKER_LIST_HEIGHT: f32 = 250.;
 fn color(status: TrackerStatus, p: &Palette) -> Rgba {
     match status {
         TrackerStatus::Ready => p.success,
-        TrackerStatus::NoEvents | TrackerStatus::NeedsAttention | TrackerStatus::Refused => {
-            p.warning
-        }
+        TrackerStatus::NoEvents
+        | TrackerStatus::NeedsAttention
+        | TrackerStatus::Refused
+        | TrackerStatus::DongleOutdated => p.warning,
         TrackerStatus::Offline | TrackerStatus::Unknown => p.fg_faint,
     }
 }

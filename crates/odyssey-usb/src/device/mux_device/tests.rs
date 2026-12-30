@@ -1,12 +1,11 @@
 use odyssey_protocol::v1::frame::{Item, Reader};
-use odyssey_protocol::v1::rpc::{HELLO_KEY, OTA_KEY};
+use odyssey_protocol::v1::rpc::HELLO_KEY;
 use odyssey_protocol::v1::{
     HostMsg, PairingResult as WirePairingResult, Request as TrackerRequest,
 };
 
 use super::test_dongle::{answering, dongle, dongle_hello};
 use super::*;
-use crate::device::transport::{LinkKind, Transport};
 use crate::device::vm_device::VmDevice;
 use crate::device::vm_device::test_peer::hello as unit_hello;
 
@@ -99,10 +98,6 @@ async fn an_older_dongle_allows_discovery_and_marker_ota_but_blocks_normal_contr
         Err(Error::UpdateRequired)
     ));
     assert!(dongle.try_request().is_none());
-    assert_eq!(
-        Transport::relay(device, [9; 6]).kind,
-        LinkKind::RelayedUpdates
-    );
 }
 
 #[tokio::test]
@@ -417,27 +412,24 @@ async fn a_unit_behind_the_dongle_is_reached_through_relay_frames() {
     assert_eq!(unit_device.hello().max_message, 251);
 }
 
-#[tokio::test]
-async fn an_older_tracker_answers_ota_query_through_the_dongle() {
-    let (device, mut dongle) = dongle().await;
+/// Opens the unit behind `dongle`, which answers with `hello`.
+async fn open_through(
+    device: &MuxDevice,
+    dongle: &mut test_dongle::Dongle,
+    hello: Hello,
+) -> Session {
     let unit = [8; 6];
-    let opening = tokio::spawn({
-        let device = device.clone();
-        async move { VmDevice::open_via_mux(device, unit).await }
-    });
+    let opening = tokio::spawn(VmDevice::open_via_mux(device.clone(), unit));
     let HostToDongle::Relay { bytes, .. } = dongle.message().await else {
-        panic!("expected relayed tracker Hello");
+        panic!("expected a relayed Hello");
     };
     let Some(Item::Message(HostMsg::Request {
         id,
         body: TrackerRequest::Hello(_),
     })) = Reader::<HostMsg>::new(Channel::Control, &bytes).next()
     else {
-        panic!("expected tracker Hello request");
+        panic!("expected a relayed Hello");
     };
-    let mut hello = unit_hello(251);
-    hello.protocol = [0, 5, 0];
-    hello.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
     let answer = encode(
         &odyssey_protocol::v1::UnitMsg::Response {
             id,
@@ -454,52 +446,44 @@ async fn an_older_tracker_answers_ota_query_through_the_dongle() {
             bytes: List(heapless::Vec::from_slice(&answer).unwrap()),
         })
         .await;
-    let Ok(Session::UpdateOnly {
-        device: tracker, ..
-    }) = opening.await.unwrap()
-    else {
-        panic!("older tracker exposes OTA-only session");
-    };
+    opening.await.unwrap().unwrap()
+}
 
-    let exchange = tokio::spawn({
-        let tracker = tracker.clone();
-        async move {
-            tracker
-                .ota_exchange(&odyssey_protocol::ota::QUERY_FRAME)
-                .await
-        }
-    });
-    let HostToDongle::Relay { bytes, .. } = dongle.message().await else {
-        panic!("expected relayed OTA query");
-    };
-    let Some(Item::Message(HostMsg::Request {
-        id,
-        body: TrackerRequest::Ota(_),
-    })) = Reader::<HostMsg>::new(Channel::Control, &bytes).next()
-    else {
-        panic!("expected OTA request");
-    };
-    let mut status = [0; odyssey_protocol::ota::STATUS_LEN];
-    status[0] = odyssey_protocol::OTA_PROTOCOL_REVISION;
-    let answer = encode(
-        &odyssey_protocol::v1::UnitMsg::Response {
-            id,
-            key: OTA_KEY,
-            result: Ok(odyssey_protocol::v1::Response::Ota(status)),
-        },
-        251,
-    )
-    .unwrap();
-    dongle
-        .send(&DongleToHost::Relay {
-            unit,
-            channel: Channel::Control,
-            bytes: List(heapless::Vec::from_slice(&answer).unwrap()),
-        })
-        .await;
-    assert_eq!(exchange.await.unwrap().unwrap(), status);
-    assert!(matches!(tracker.reboot().await, Err(Error::UpdateRequired)));
-    assert!(dongle.try_request().is_none());
+/// The one that is too old needs the update, and that is not always the unit.
+#[tokio::test]
+async fn a_unit_and_its_dongle_are_judged_apart() {
+    let current = unit_hello(251).protocol;
+    let older = [0, 5, 0];
+    let newer = [current[0], current[1] + 1, 0];
+    let mut older_dongle = dongle_hello();
+    older_dongle.protocol = older;
+    older_dongle.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
+    for (dongle_hello, unit, expected) in [
+        (dongle_hello(), current, "ready"),
+        (dongle_hello(), older, "update the unit"),
+        (dongle_hello(), newer, "update Desktop"),
+        (older_dongle.clone(), current, "update the dongle"),
+        (older_dongle.clone(), older, "update the unit"),
+        (older_dongle, newer, "update Desktop"),
+    ] {
+        let (session, mut dongle) = answering(dongle_hello.clone()).await;
+        let (Session::Ready { device, .. } | Session::UpdateOnly { device, .. }) = session.unwrap()
+        else {
+            panic!("the dongle relays");
+        };
+        let mut hello = unit_hello(251);
+        hello.protocol = unit;
+        let (outcome, found) = match open_through(&device, &mut dongle, hello.clone()).await {
+            Session::Ready { hello, .. } => ("ready", Some(hello)),
+            Session::DfuOnly { hello } => ("update the unit", Some(hello)),
+            Session::DongleUpdateRequired { hello } => ("update the dongle", Some(hello)),
+            Session::DesktopUpdateRequired => ("update Desktop", None),
+            other => panic!("unexpected outcome {other:?}"),
+        };
+        assert_eq!(outcome, expected, "{:?} {unit:?}", dongle_hello.protocol);
+        assert!(found.is_none_or(|found| *found == hello));
+        assert!(dongle.try_request().is_none());
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -9,9 +9,6 @@ use odyssey_usb::device::VmDevice;
 /// Resolves report and endpoint support for one link. Unknown endpoint support stays
 /// unknown when firmware predates endpoint discovery or the query fails.
 pub(super) async fn for_link(device: &VmDevice, hello: &Hello) -> DeviceAvailability {
-    if !device.control_ready() {
-        return DeviceAvailability::default();
-    }
     let result = device.supported_endpoints().await;
     if let Err(error) = &result {
         tracing::warn!(%error, "Could not query tracker endpoints");
@@ -20,11 +17,7 @@ pub(super) async fn for_link(device: &VmDevice, hello: &Hello) -> DeviceAvailabi
 }
 
 pub(super) fn cached(device: &VmDevice) -> DeviceAvailability {
-    if device.control_ready() {
-        resolve(device.hello(), device.known_endpoints())
-    } else {
-        DeviceAvailability::default()
-    }
+    resolve(device.hello(), device.known_endpoints())
 }
 
 fn resolve(hello: &Hello, endpoints: Option<&[WireKey]>) -> DeviceAvailability {

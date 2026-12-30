@@ -89,43 +89,34 @@ async fn add_through_dongle(
 async fn a_tracker_that_moves_to_a_dongle_is_not_controlled_over_its_old_link() {
     let simulator = odyssey_sim::Simulator::new();
     let (computer, dongle) = (Owner::default(), Owner::default());
-    // A dongle that needs an update carries nothing but that.
-    let mut needs_update = hello(ALL_CAPABILITIES, IDENTITY);
-    needs_update.protocol[1] -= 1;
-    for (hello, gate) in [
-        (hello(ALL_CAPABILITIES, IDENTITY), DeviceGate::None),
-        (needs_update, DeviceGate::UpdateRequired),
-    ] {
-        let mut old = FakeLink::new();
-        let new = FakeLink::with_hello(false, hello);
-        let mut harness = start_handler_with_links(over_radio(old.device.clone(), &computer, true));
-        harness.barrier().await;
-        old.requests();
+    let mut old = FakeLink::new();
+    let new = FakeLink::new();
+    let mut harness = start_handler_with_links(over_radio(old.device.clone(), &computer, true));
+    harness.barrier().await;
+    old.requests();
 
-        add_through_dongle(&harness, &new.device, &simulator, &dongle).await;
-        let moved = harness.next_update().await;
-        assert_eq!((moved.control, moved.gate), (false, gate));
-        assert_eq!(moved.events_connected, gate == DeviceGate::None);
-        harness
-            .send(DeviceTaskMessage::RemoveRadio(Arc::clone(&computer)))
-            .await;
-        harness
-            .ask(|reply| DeviceTaskMessage::CancelPairing { reply })
-            .await
-            .expect_err("a dongle carries no control");
-        assert_eq!(old.requests().len(), 0, "{gate:?}");
+    add_through_dongle(&harness, &new.device, &simulator, &dongle).await;
+    let moved = harness.next_update().await;
+    assert!(!moved.control && moved.events_connected);
+    harness
+        .send(DeviceTaskMessage::RemoveRadio(Arc::clone(&computer)))
+        .await;
+    harness
+        .ask(|reply| DeviceTaskMessage::CancelPairing { reply })
+        .await
+        .expect_err("a dongle carries no control");
+    assert_eq!(old.requests().len(), 0);
 
-        harness
-            .send(DeviceTaskMessage::RemoveRadio(Arc::clone(&dongle)))
-            .await;
-        let last = loop {
-            if let Message::Disconnect(last) = harness.next_message().await {
-                break last;
-            }
-        };
-        assert!(!last.control && !last.events_connected, "{gate:?}");
-        harness.task.await.expect("the handler ends");
-    }
+    harness
+        .send(DeviceTaskMessage::RemoveRadio(Arc::clone(&dongle)))
+        .await;
+    let last = loop {
+        if let Message::Disconnect(last) = harness.next_message().await {
+            break last;
+        }
+    };
+    assert!(!last.control && !last.events_connected);
+    harness.task.await.expect("the handler ends");
 }
 
 /// The hub asks for these after the tracker connects, which takes a moment.

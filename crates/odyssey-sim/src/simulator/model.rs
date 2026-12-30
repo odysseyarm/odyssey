@@ -229,7 +229,7 @@ impl Model {
                     unit,
                     channel,
                     bytes,
-                }) if dongle.negotiated
+                }) if dongle.access.relays(&bytes)
                     && channel == Channel::Control
                     && dongle.connected.contains(&unit) =>
                 {

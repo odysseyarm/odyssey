@@ -162,6 +162,7 @@ enum DeviceGate {
   DEVICE_GATE_SCHEMA_MISMATCH = 4;
   DEVICE_GATE_NO_USB_PERMISSION = 5; // Plugged in, but the user may not open it.
   DEVICE_GATE_USB_IN_USE = 6; // Plugged in, but another program uses it.
+  DEVICE_GATE_DONGLE_UPDATE_REQUIRED = 7; // Its dongle needs a firmware update.
 }
 
 enum MarkerPower {

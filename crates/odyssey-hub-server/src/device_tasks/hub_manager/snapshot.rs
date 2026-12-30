@@ -9,7 +9,7 @@ use tracing::Instrument as _;
 
 use super::{DeviceSnapshot, HubManager, HubUnit, MAX_HUB_CONNECT_ATTEMPTS};
 use crate::device_tasks::connection::{
-    Connection, Unserved, classify, radio_device, unserved_radio_device,
+    Connection, Unserved, classify, radio_device, schema_gate, unserved_radio_device,
 };
 use crate::device_tasks::context::DeviceAddress;
 use crate::device_tasks::handler::Links;
@@ -97,7 +97,7 @@ impl HubManager {
         let availability = crate::device_tasks::availability::for_link(&vm_device, &hello).await;
         let device = radio_device(
             &hello,
-            !self.speaks_our_protocol(&hello),
+            schema_gate(hello.serial, &hello),
             name,
             availability,
         );
@@ -138,7 +138,7 @@ impl HubManager {
     /// to be reset.
     ///
     /// A failure is counted so the retry tick gives up after [`MAX_HUB_CONNECT_ATTEMPTS`]. A
-    /// unit that answers but is not served is listed.
+    /// unit that is not served is listed.
     async fn connect_to_device(
         &mut self,
         address: DeviceAddress,
@@ -152,9 +152,10 @@ impl HubManager {
                 self.failed_adds.remove(&address);
                 Some((device, hello))
             }
-            Ok(Connection::Unserved(unserved, _)) => {
+            Ok(Connection::Unserved(unserved, hello)) => {
                 self.failed_adds.remove(&address);
-                self.list_unserved(address, unserved).await;
+                self.list_unserved(address, unserved, hello.as_deref())
+                    .await;
                 None
             }
             Err(e) => {
@@ -168,21 +169,20 @@ impl HubManager {
         }
     }
 
-    /// Lists a unit the dongle reports that answered but is not served. Without a `Hello` its
-    /// BLE address is the only identity it offers.
-    async fn list_unserved(&mut self, address: DeviceAddress, unserved: Unserved) {
+    /// Lists a unit the dongle reports that is not served, with what its `Hello` said.
+    async fn list_unserved(
+        &mut self,
+        address: DeviceAddress,
+        unserved: Unserved,
+        hello: Option<&Hello>,
+    ) {
         tracing::warn!("Dongle unit {address:02x?} is {unserved:?}; listing it without control");
         let name = self.context.remembered_name(address).await;
-        let device = unserved_radio_device(address, name, unserved);
+        let device = unserved_radio_device(address, name, unserved, hello);
         self.units.insert(address, HubUnit::Listed(device.uuid));
         self.context
             .send_message(Message::Found(self.finder(), device))
             .await;
-    }
-
-    /// Whether both the unit and the dongle that reaches it can be used as they are.
-    fn speaks_our_protocol(&self, hello: &Hello) -> bool {
-        hello.protocol_compatibility().is_eq() && self.hub.hello().protocol_compatibility().is_eq()
     }
 
     /// Reads the name from the unit and pushes it to the dongle so its bond cache is always

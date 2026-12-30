@@ -63,21 +63,27 @@ async fn a_hello_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
     assert!(matches!(session, Ok(Session::DesktopUpdateRequired)));
 }
 
+/// Trackers are updated over USB DFU, so an older one keeps no link, but says what it is.
 #[tokio::test]
-async fn update_only_link_sends_ota_frames_but_no_regular_requests() {
-    use odyssey_protocol::ota::{Code, QUERY_FRAME, Status};
-
+async fn an_older_unit_is_only_identified() {
     let mut older = hello(512);
     older.protocol = [0, 5, 0];
     older.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
-    let (device, mut peer) =
-        Peer::behind(|outgoing, incoming| VmDevice::from_hello_channels(older, outgoing, incoming));
-    assert!(matches!(
-        device.read_uuid().await,
-        Err(Error::UpdateRequired)
-    ));
-    assert!(peer.try_request().is_none());
+    let (session, _peer) = open(odyssey_protocol::USB_INTERFACE_PROTOCOL, older.clone()).await;
+    let Ok(Session::DfuOnly { hello }) = session else {
+        panic!("an older unit needs USB DFU");
+    };
+    assert_eq!(*hello, older);
+}
 
+#[tokio::test]
+async fn an_update_frame_is_answered_with_the_state_of_the_update() {
+    use odyssey_protocol::ota::{Code, QUERY_FRAME, Status};
+
+    let mut hello = hello(512);
+    hello.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
+    let (device, mut peer) =
+        Peer::behind(|outgoing, incoming| VmDevice::from_hello_channels(hello, outgoing, incoming));
     let status = Status {
         error: Code::Ok,
         app_slot: 1,

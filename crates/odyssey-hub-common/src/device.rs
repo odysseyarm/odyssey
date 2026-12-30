@@ -59,6 +59,9 @@ pub enum DeviceGate {
     NoUsbPermission,
     /// The device is plugged in over USB, but another program uses it.
     UsbInUse,
+    /// The device is reached through a dongle whose firmware is too old for this Desktop. The dongle
+    /// needs the update, not the device. The hub neither controls nor streams it until then.
+    DongleUpdateRequired,
 }
 /// Whether the hub knows a device supports a feature.
 #[repr(u8)]

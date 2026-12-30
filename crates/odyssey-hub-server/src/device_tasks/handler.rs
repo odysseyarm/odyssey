@@ -103,10 +103,8 @@ impl DeviceHandler {
         let uuid = device.uuid;
         info!("Starting device handler for device UUID {uuid:02x?}");
 
-        // Nothing can be asked over a link that only carries firmware updates.
-        let ready = links.in_use().filter(|link| link.device.control_ready());
-        let ready = ready.map(|link| link.device.clone());
-        let general_settings = match &ready {
+        let in_use = links.in_use().map(|link| link.device.clone());
+        let general_settings = match &in_use {
             Some(link) => read_settings(link, uuid).await,
             None => None,
         };
@@ -123,7 +121,7 @@ impl DeviceHandler {
             context.screen_calibrations.load(),
         );
         screen_groups
-            .restore(ready.as_ref(), &mut tracker, &context.screen_groups)
+            .restore(in_use.as_ref(), &mut tracker, &context.screen_groups)
             .await;
         let basis = context.zero_bases.lock().await.remove(&uuid);
         if let Some(basis) = basis {
@@ -131,9 +129,6 @@ impl DeviceHandler {
         }
 
         for (index, link) in links.iter_mut().enumerate() {
-            if !link.device.control_ready() {
-                continue;
-            }
             link.sensors = if index == 0 {
                 SensorStreams::start(&link.device, uuid).await
             } else {

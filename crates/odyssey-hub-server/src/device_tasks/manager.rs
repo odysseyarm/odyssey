@@ -512,9 +512,11 @@ async fn serve_dongle<C>(
             }
             None
         }
-        Some(Ok(Session::UpdateRequired | Session::DfuOnly { .. })) => {
-            Some(DongleState::UpdateRequired)
-        }
+        Some(Ok(
+            Session::UpdateRequired
+            | Session::DfuOnly { .. }
+            | Session::DongleUpdateRequired { .. },
+        )) => Some(DongleState::UpdateRequired),
         Some(Ok(Session::DesktopUpdateRequired)) => Some(DongleState::DesktopUpdateRequired),
         Some(Err(e)) => {
             warn!("Failed to connect to USB hub device: {e}");
