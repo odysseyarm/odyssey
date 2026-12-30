@@ -59,9 +59,9 @@ let
   # An SDK reads its own folder and the crates it uses, so a change elsewhere doesn't rebuild it.
   # The lock file at the root belongs to another workspace.
   sourceOf =
-    ws:
+    workspaces:
     lib.cleanSourceWith {
-      src = common.workspaceSource [ ws.dir ];
+      src = common.workspaceSource (map (ws: ws.dir) workspaces);
       filter = path: _: path != "${common.source.origSrc}/Cargo.lock";
     };
   argsFor =
@@ -71,7 +71,7 @@ let
       pname = "${ws.package}${suffix}";
     }
     // {
-      src = sourceOf ws;
+      src = sourceOf [ ws ];
     };
   gnu = {
     x86_64 = "x86_64-unknown-linux-gnu";
@@ -445,7 +445,7 @@ let
         ];
       }
       ''
-        sdk=${sourceOf ffi}/${ffi.dir}
+        sdk=${sourceOf [ ffi ]}/${ffi.dir}
         mkdir bundle
         cp -r $sdk/{CMakeLists.txt,Config.cmake.in,VERSION,cmake} bundle/
         cp -r ${ffiRows.sdk-ffi-linux_x64}/include bundle/include
@@ -569,7 +569,7 @@ let
   # no hub to connect to here, so they only show that the native library loads and errors arrive.
   dotnetClient = pkgs.runCommand "sdk-dotnet-client" { nativeBuildInputs = [ dotnetSdk ]; } ''
     ${dotnetEnv}
-    cp -r --no-preserve=mode ${sourceOf uniffi}/${uniffi.dir}/dotnet dotnet
+    cp -r --no-preserve=mode ${sourceOf [ uniffi ]}/${uniffi.dir}/dotnet dotnet
     cp -r --no-preserve=mode ${csBindings} dotnet/OdysseyHubClient/OdysseyHubClient/generated
     mkdir -p target/x86_64-unknown-linux-gnu/release
     cp ${dotnetRows.sdk-dotnet-native-x86_64-unknown-linux-gnu}/* target/x86_64-unknown-linux-gnu/release/
@@ -644,7 +644,16 @@ in
       args = uniffiHostArgs;
       command = "cargo clippy --locked --offline --workspace --all-targets -- -D warnings";
     };
-    sdk-ffi-tests = testCheck "sdk-ffi-tests" ffiHostArgs;
+    # One of them compares the calls of both SDKs.
+    sdk-ffi-tests = testCheck "sdk-ffi-tests" (
+      ffiHostArgs
+      // {
+        src = sourceOf [
+          ffi
+          uniffi
+        ];
+      }
+    );
     sdk-uniffi-tests = testCheck "sdk-uniffi-tests" uniffiHostArgs;
     sdk-python-wheel-import = wheelImport "sdk-python-wheel-import" nativeWheel;
   }

@@ -232,7 +232,12 @@ def build_rules(
         )
 
     ffi, uniffi = sdk("odyssey-hub-client-ffi"), sdk("odyssey-hub-client-uniffi")
-    ffi.paths += [f"{workflow}ffi-build.yml", f"{workflow}ffi-ci.yml"]
+    ffi.paths += [
+        f"{workflow}ffi-build.yml",
+        f"{workflow}ffi-ci.yml",
+        # Its tests compare the calls of both SDKs.
+        "sdk/odyssey-hub-client-uniffi/src",
+    ]
     uniffi.paths += [
         f"{workflow}uniffi-build.yml",
         f"{workflow}uniffi-ci.yml",
