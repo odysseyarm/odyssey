@@ -128,7 +128,9 @@ impl RenderOnce for Checkbox {
         el = if self.box_only {
             el.flex_none()
         } else {
-            el.min_w_0().child(div().min_w_0().child(self.label))
+            el.min_w_0()
+                .max_w_full()
+                .child(div().min_w_0().child(self.label))
         };
         if self.disabled {
             return el.opacity(0.5).cursor(CursorStyle::OperationNotAllowed);
