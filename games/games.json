@@ -25,17 +25,17 @@
       "name": "Odyssey Playground",
       "summary": "Small games for one or more trackers.",
       "page": "https://github.com/odysseyarm/odyssey/tree/master/games/playground",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "builds": {
         "windows-x86_64": {
-          "url": "https://github.com/odysseyarm/odyssey/releases/download/playground-v0.2.0/playground-0.2.0-windows-x86_64.zip",
-          "size": 54705677,
-          "sha256": "8b97a0e35145e092829d9196a9c202380c3220df1d1feb1cf3ad873a1b91fb25"
+          "url": "https://github.com/odysseyarm/odyssey/releases/download/playground-v0.2.1/playground-0.2.1-windows-x86_64.zip",
+          "size": 54747526,
+          "sha256": "f1d4131dcbb9c05f39bd6d71310180d558129ce15a3ab922e39589fd3a3b81dc"
         },
         "linux-x86_64": {
-          "url": "https://github.com/odysseyarm/odyssey/releases/download/playground-v0.2.0/playground-0.2.0-linux-x86_64.zip",
-          "size": 65718685,
-          "sha256": "fc1e2dc7a01db39b683243ffb39e16f5984b31c022e256f07121752a67e89144"
+          "url": "https://github.com/odysseyarm/odyssey/releases/download/playground-v0.2.1/playground-0.2.1-linux-x86_64.zip",
+          "size": 65778287,
+          "sha256": "23bc1d2ab1dbfd2d8edefcd97568e5a188dea4f8d4148df5fd118ca25b19a29b"
         }
       }
     }
