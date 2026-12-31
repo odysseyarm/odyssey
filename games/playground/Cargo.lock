@@ -4657,7 +4657,7 @@ dependencies = [
 
 [[package]]
 name = "odyssey-playground"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "app_dirs2",
  "bevy",
@@ -4669,6 +4669,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "wgpu-types",
 ]
 
 [[package]]

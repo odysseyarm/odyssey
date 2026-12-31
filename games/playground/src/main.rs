@@ -10,6 +10,7 @@ mod dice;
 mod dungeon;
 mod flashlight;
 mod game;
+mod graphics;
 mod mips;
 mod optics;
 mod plates;
@@ -30,7 +31,6 @@ mod window;
 use bevy::diagnostic::LogDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy::render::diagnostic::RenderDiagnosticsPlugin;
-use bevy::window::PresentMode;
 use odyssey_common::ScreenId;
 use odyssey_hub_client::session::Session;
 
@@ -74,7 +74,6 @@ fn main() -> AppExit {
             title: "Odyssey Playground".into(),
             name: Some("com.odysseyarm.playground".into()),
             resolution: (1600, 900).into(),
-            present_mode: PresentMode::AutoVsync,
             ..default()
         }),
         ..default()
@@ -83,6 +82,7 @@ fn main() -> AppExit {
     .insert_resource(Arguments::parse(std::env::args().skip(1)))
     .add_plugins((
         trace::TracePlugin,
+        graphics::GraphicsPlugin,
         players::PlayersPlugin,
         game::GamePlugin,
         range::RangePlugin,

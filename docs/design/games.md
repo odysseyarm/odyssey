@@ -234,6 +234,21 @@ game plays on one screen.
 - Keep orange for the first player and the next action. Do not give targets the
   exact accent color.
 
+## Graphics settings
+
+- Offer one quality for everything, and every part of it as a setting of its own. Name them as
+  other games do. When a part is changed, call the quality "Custom".
+- Choose the first quality by the kind of graphics card. A player on a slow computer should not
+  have to find the settings before the game runs smoothly.
+- Limit the resolution of the scene in lines, and not as a share of the display's. A slow computer
+  on a 4K television then draws no more than on a small monitor.
+- Draw texts, buttons, and crosshairs with every pixel of the display in every quality.
+- Never let a lower quality hide what a player must see or shoot. Compare every place in every
+  quality, and the dark ones first.
+- Work out what doesn't change once, such as the light of a sky, and not in every frame.
+- Measure the time of each part on a graphics card, and the time of a frame on a slow one. A fast
+  card hides what costs a slow one the most.
+
 ## Dark scenes
 
 A dark scene shows off the gun light: the place a player aims at is the place they see.

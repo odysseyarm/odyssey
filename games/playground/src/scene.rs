@@ -1,16 +1,14 @@
 //! The lagoon, and everything that moves in it.
 
-use bevy::anti_alias::smaa::Smaa;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraMainTextureUsages, Hdr};
 use bevy::light::{EnvironmentMapLight, NotShadowCaster, Skybox};
-use bevy::pbr::ScreenSpaceAmbientOcclusion;
-use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureUsages;
 use bevy::solari::scene::RaytracingMesh3d;
 
 use crate::game::Screen;
+use crate::graphics::Level;
 use crate::optics::{Path, SEABED_Y, WATER_Y};
 use crate::players::{Hub, Shooter, Shot};
 use crate::rules::{BAFFLES, Kind, PILLARS, Target};
@@ -115,11 +113,7 @@ fn ambient() -> GlobalAmbientLight {
 pub(crate) fn enter_room(camera: &mut EntityCommands, frame: &mut Frame, layer: usize) {
     // The ray tracer knows only the lagoon.
     frame.wipe = 0.0;
-    camera.insert((
-        RenderLayers::layer(layer),
-        ScreenSpaceAmbientOcclusion::default(),
-        Smaa::default(),
-    ));
+    camera.insert(RenderLayers::layer(layer));
 }
 
 /// Takes the camera back to the lagoon.
@@ -132,10 +126,6 @@ fn leave_room(
     view.clear_color = ClearColorConfig::Default;
     commands.entity(camera).remove::<(
         RenderLayers,
-        ScreenSpaceAmbientOcclusion,
-        bevy::core_pipeline::prepass::DepthPrepass,
-        bevy::core_pipeline::prepass::NormalPrepass,
-        Smaa,
         Skybox,
         GeneratedEnvironmentMapLight,
         EnvironmentMapLight,
@@ -374,7 +364,6 @@ fn setup(
         Camera3d::default(),
         Hdr,
         Msaa::Off,
-        Bloom::NATURAL,
         CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
         Projection::custom(WindowProjection {
             eye: DESIGN_EYE,
@@ -406,19 +395,25 @@ fn animate_water(
     mut water: Query<&mut Visibility, With<PlainWater>>,
 ) {
     let seconds = time.delta_secs();
+    let first = frame.time <= 0.0;
     frame.time += seconds;
-    frame.samples = settings.samples;
+    let tracing = settings.graphics().ray_tracing;
+    frame.samples = match tracing {
+        Level::Off | Level::Low => 1,
+        Level::Medium => 2,
+        Level::High | Level::Ultra => 4,
+    };
     frame.waves = if settings.reduced_motion { 0.35 } else { 1.0 };
     for ripple in &mut frame.ripples {
         ripple.z += seconds;
     }
     // The frame wipes from one renderer to the other, so the difference is easy to see.
-    let goal = if supported.0 && settings.ray_tracing {
+    let goal = if supported.0 && tracing > Level::Off {
         1.0
     } else {
         0.0
     };
-    let step = if settings.reduced_motion {
+    let step = if settings.reduced_motion || first {
         1.0
     } else {
         seconds / 0.9

@@ -54,9 +54,26 @@ turn on **Mouse joins as a player** in the settings. While no tracker plays, pre
 A game waits while nobody can play it, such as when a battery is empty. After two minutes, it
 goes back to the menu.
 
-Ray tracing needs a GPU and driver with ray query support. The game uses plain
-rendering on other GPUs. To log how long the GPU spends on each frame, add `-- --timing`
-to the command.
+## Change the graphics
+
+The game starts with **Low** graphics on a GPU that is part of the processor, with **Medium**
+on a graphics card without ray tracing, and with **High** on one that has it. To change this,
+choose **Settings**, and then **Graphics**. **Graphics quality** sets all of these at once:
+
+| Setting | Low | Medium | High | Ultra | Effect |
+|---|---|---|---|---|---|
+| Resolution | 720p | 1080p | 1440p | Full | The most lines of pixels that the scene is drawn with. A display with more of them shows it enlarged. Texts and crosshairs always use every pixel. |
+| Anti-aliasing | FXAA | SMAA | SMAA | SMAA | Smooths edges. |
+| Shadows | Low | Medium | High | Ultra | Makes the edges of shadows softer and more exact. |
+| Ambient occlusion | Off | Low | High | Ultra | Darkens corners and gaps. The lagoon doesn't use it. |
+| Bloom | On | On | On | On | Lets bright things glow. Creatures that glow in the dark are harder to see without it. |
+| Ray tracing | Off | Off | Medium | High | Draws the lagoon with real reflections and light in the water. It needs a GPU and driver with ray query support. |
+
+If the game doesn't run smoothly, lower **Resolution** first. **V-Sync** and **Frame rate
+limit** hold the game back on purpose. **Show frame rate** shows how many frames the game draws
+in a second.
+
+To log how long the GPU spends on each part of a frame, add `-- --timing` to the command.
 
 ## Choose the screen
 
