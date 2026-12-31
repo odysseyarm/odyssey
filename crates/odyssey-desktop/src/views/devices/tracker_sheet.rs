@@ -52,6 +52,9 @@ impl DevicesView {
         row.update(cx, |row, cx| {
             let mut facts = row.facts(p, cx);
             facts.extend(place.map(|place| ("Aiming at", fact(place))));
+            if row.has_settings() {
+                rows.insert(0, row.name_row(p, cx));
+            }
             rows.extend(row.settings(changes, p, cx));
             Sheet {
                 facts,
