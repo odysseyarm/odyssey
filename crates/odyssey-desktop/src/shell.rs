@@ -869,7 +869,9 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
+    use gpui::test::TestWindowExt as _;
     use gpui::{TestAppContext, VisualTestContext};
+    use odyssey_common::ScreenId;
     use odyssey_hub_common::accessory::MarkerUpdateStep;
 
     use super::*;
@@ -878,11 +880,11 @@ mod tests {
     /// The main window with `page` in it.
     fn open_shell(
         cx: &mut TestAppContext,
-        page: impl FnOnce(&mut Context<Shell>) -> AnyView,
+        page: impl FnOnce(&mut Window, &mut Context<Shell>) -> AnyView,
     ) -> (gpui::AnyWindowHandle, Entity<Shell>) {
         crate::test_app::start(cx);
         let window = cx.add_window(|window, cx| {
-            let page = page(cx);
+            let page = page(window, cx);
             let unreadable = cx.new(|_| UnreadableSettings::default());
             Shell::around(page, unreadable, window, cx)
         });
@@ -893,7 +895,7 @@ mod tests {
         (window.into(), shell)
     }
 
-    fn empty_page(cx: &mut Context<Shell>) -> AnyView {
+    fn empty_page(_: &mut Window, cx: &mut Context<Shell>) -> AnyView {
         cx.new(|_| gpui::EmptyView).into()
     }
 
@@ -928,6 +930,51 @@ mod tests {
             }
             cx.notify();
         });
+    }
+
+    /// Home shows the next step and what is in use at a glance, so its cards have to fit as well.
+    /// In a narrower window they are on top of each other, and Home scrolls.
+    #[gpui::test]
+    fn home_fits_the_window_without_scrolling(cx: &mut TestAppContext) {
+        let (window, _) = open_shell(cx, |window, cx| Shell::build(Page::Home, None, window, cx));
+        let workspace = cx.update(|cx| cx.global::<WorkspaceHandle>().0.clone());
+        let screen = ScreenId::new(1);
+        for (step, calibrated, tracker) in [
+            ("open-automatic-calibration", None, None),
+            ("pair-tracker", Some(screen), None),
+            ("change-tracker", Some(screen), Some([7; 6])),
+        ] {
+            cx.update(|cx| {
+                let display = cx.primary_display().expect("the test display").id();
+                workspace.update(cx, |workspace, cx| {
+                    workspace.have_calibrated(display, screen, cx);
+                    workspace.selected_device = tracker;
+                    if calibrated.is_none() {
+                        workspace.saved_calibration_ids.clear();
+                        workspace.calibrations.clear();
+                    }
+                    cx.notify();
+                });
+            });
+            for width in (920_u16..=1960).step_by(180) {
+                for height in (640_u16..=1120).step_by(40) {
+                    let area = size(px(width.into()), px(height.into()));
+                    let mut cx = VisualTestContext::from_window(window, cx);
+                    cx.simulate_resize(area);
+                    cx.update(|window, cx| {
+                        window.render_frame(cx);
+                        assert!(window.try_find(step).is_some(), "Home offers {step}");
+                        let card = |window: &Window| window.find("change-display").bounds();
+                        let before = card(window);
+                        let down = gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-500.0)));
+                        window.scroll("home", down, cx);
+                        window.render_frame(cx);
+                        assert_eq!(card(window), before, "{step} scrolls in {area:?}");
+                        assert!(before.bottom() < area.height, "{step} is cut in {area:?}");
+                    });
+                }
+            }
+        }
     }
 
     #[gpui::test]
@@ -1128,7 +1175,7 @@ mod tests {
     fn a_question_keeps_clicks_from_the_page(cx: &mut TestAppContext) {
         let clicks = Rc::new(Cell::new(0));
         let counted = Rc::clone(&clicks);
-        let (window, shell) = open_shell(cx, |cx| cx.new(|_| Clicks(counted)).into());
+        let (window, shell) = open_shell(cx, |_, cx| cx.new(|_| Clicks(counted)).into());
         let mut cx = VisualTestContext::from_window(window, cx);
         let size = cx.update(|window, _| window.viewport_size());
         let below_the_question = gpui::point(size.width * 0.6, size.height - px(40.0));
