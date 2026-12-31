@@ -153,6 +153,7 @@ impl RenderOnce for Button {
             .justify_center()
             .gap_2()
             .flex_shrink_0()
+            .max_w_full()
             // A label that wraps makes the button taller.
             .min_h(px(height))
             .rounded(px(radius))
@@ -204,6 +205,14 @@ impl RenderOnce for Button {
     }
 }
 
+/// The outside of a piece with text. The text wraps in the space there is, and doesn't stick out.
+///
+/// GPUI takes the full length of a text as its smallest width. Whatever is between this and the
+/// text needs `min_w_0` too.
+pub(crate) fn fitting() -> Div {
+    div().min_w_0().max_w_full()
+}
+
 /// A tile: one thing and what belongs to it.
 pub(crate) fn card(p: &Palette) -> Div {
     div()
@@ -216,7 +225,7 @@ pub(crate) fn card(p: &Palette) -> Div {
 
 /// The title of a [`card`].
 pub(crate) fn card_title(p: &Palette, text: impl Into<SharedString>) -> Div {
-    div()
+    fitting()
         .text_lg()
         .line_height(relative(1.25))
         .font_weight(FontWeight::BOLD)
@@ -266,7 +275,7 @@ pub(crate) fn row(
     note: Option<SharedString>,
     control: impl IntoElement,
 ) -> Div {
-    div()
+    fitting()
         .flex()
         .flex_wrap()
         .items_center()
@@ -309,7 +318,7 @@ pub(crate) fn row_with(row: Div, more: Vec<AnyElement>) -> Div {
 
 /// A state in words, with its icon.
 pub(crate) fn status(glyph: Icon, ink: Rgba, text: impl Into<SharedString>, p: &Palette) -> Div {
-    div()
+    fitting()
         .flex()
         .items_center()
         .gap_1p5()
@@ -321,7 +330,7 @@ pub(crate) fn status(glyph: Icon, ink: Rgba, text: impl Into<SharedString>, p: &
 
 /// What is known about a device, one line each.
 pub(crate) fn facts(p: &Palette, facts: Vec<(&'static str, AnyElement)>) -> Div {
-    div()
+    fitting()
         .flex()
         .flex_col()
         .gap_2()
@@ -373,18 +382,18 @@ pub(crate) fn battery(percent: u8, charging: bool, p: &Palette) -> Div {
                 .rounded_r(px(1.0))
                 .bg(p.fg_muted),
         );
-    div()
+    fitting()
         .flex()
         .items_center()
         .gap_1p5()
         .text_sm()
         .text_color(p.fg_muted)
         .child(drawing)
-        .child(if charging {
+        .child(div().min_w_0().child(if charging {
             format!("{percent}%, charging")
         } else {
             format!("{percent}%")
-        })
+        }))
 }
 
 /// `badge badge-info`: a short fact about the thing beside it.
@@ -393,7 +402,7 @@ pub(crate) fn badge(p: &Palette, text: impl Into<SharedString>) -> Div {
 }
 
 fn tinted_badge(bg: Rgba, ink: Rgba, text: impl Into<SharedString>) -> Div {
-    div()
+    fitting()
         .flex_shrink_0()
         .rounded_full()
         .px_2()
@@ -413,7 +422,7 @@ pub(crate) fn alert(kind: AlertKind, p: &Palette, content: impl IntoElement) -> 
         AlertKind::Warning => (Icon::Warning, p.warning_ink),
         AlertKind::Danger => (Icon::Cross, p.danger_ink),
     };
-    div()
+    fitting()
         .flex()
         .items_start()
         .gap_2()
@@ -523,10 +532,120 @@ pub(crate) fn page_body(
 
 /// The title of a page.
 pub(crate) fn page_title(p: &Palette, text: impl Into<SharedString>) -> Div {
-    div()
+    fitting()
         .text_size(px(26.0))
         .line_height(relative(1.2))
         .font_weight(FontWeight::BOLD)
         .text_color(p.fg_strong)
         .child(text.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::test::TestWindowExt as _;
+    use gpui::{AppContext as _, Context, Render, TestAppContext};
+
+    use super::*;
+    use crate::components::checkbox::checkbox;
+    use crate::components::wizard::{Tone, status_banner};
+    use crate::test_app::{inside, text_lines};
+    use crate::theme::PALETTE;
+
+    const TEXT: &str = "Calibrated with a different shape";
+
+    /// Every piece with text.
+    fn pieces() -> Vec<(&'static str, AnyElement)> {
+        let p = &PALETTE;
+        let ink = p.fg;
+        let kind = ButtonKind::Secondary;
+        let left = div().text_left().child(TEXT).into_any_element();
+        vec![
+            ("card_title", card_title(p, TEXT).into_any_element()),
+            ("page_title", page_title(p, TEXT).into_any_element()),
+            (
+                "status",
+                status(Icon::Info, ink, TEXT, p).into_any_element(),
+            ),
+            ("battery", battery(100, true, p).into_any_element()),
+            ("badge", badge(p, TEXT).into_any_element()),
+            ("alert", alert(AlertKind::Info, p, TEXT).into_any_element()),
+            (
+                "status_banner",
+                status_banner(p, Tone::Good, Icon::Check, TEXT, TEXT).into_any_element(),
+            ),
+            ("button", button("b", TEXT, kind, p).into_any_element()),
+            (
+                "button with an icon",
+                button("i", TEXT, kind, p)
+                    .icon(Icon::Info)
+                    .into_any_element(),
+            ),
+            ("checkbox", checkbox("c", TEXT, true, p).into_any_element()),
+            (
+                "row",
+                row(p, TEXT, Some(TEXT.into()), div()).into_any_element(),
+            ),
+            ("facts", facts(p, vec![("Name", left)]).into_any_element()),
+        ]
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Around {
+        Row,
+        WrappingRow,
+        Column,
+    }
+
+    const WIDTH: f32 = 200.0;
+
+    struct Narrow {
+        around: Around,
+        piece: usize,
+    }
+
+    impl Render for Narrow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (_, piece) = pieces().swap_remove(self.piece);
+            let space = div()
+                .id("space")
+                .test_support()
+                .flex()
+                .w(px(WIDTH))
+                .underline();
+            let space = match self.around {
+                Around::Row => space,
+                Around::WrappingRow => space.flex_wrap(),
+                Around::Column => space.flex_col().items_start(),
+            };
+            div().flex().items_start().child(space.child(piece))
+        }
+    }
+
+    #[gpui::test]
+    fn the_text_of_every_piece_stays_in_a_narrow_space(cx: &mut TestAppContext) {
+        crate::test_app::start(cx);
+        let window = cx.add_window(|_, _| Narrow {
+            around: Around::Row,
+            piece: 0,
+        });
+        let mut out = Vec::new();
+        for around in [Around::Row, Around::WrappingRow, Around::Column] {
+            for (piece, (name, _)) in pieces().into_iter().enumerate() {
+                window
+                    .update(cx, |narrow, _, _| *narrow = Narrow { around, piece })
+                    .expect("test window open");
+                let (space, lines) = cx
+                    .update_window(window.into(), |_, window, cx| {
+                        window.render_frame(cx);
+                        (window.find("space").bounds(), text_lines(window))
+                    })
+                    .expect("test window open");
+                assert!(!lines.is_empty(), "{name} has text");
+                if lines.iter().any(|line| !inside(*line, space)) {
+                    out.push(format!("{name} in {around:?}: {lines:?}"));
+                }
+            }
+        }
+        assert!(out.is_empty(), "text sticks out:\n{}", out.join("\n"));
+    }
 }

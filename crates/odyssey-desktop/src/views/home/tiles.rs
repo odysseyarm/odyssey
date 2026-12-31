@@ -13,6 +13,13 @@ use crate::components::wizard::Icon;
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::screens::screen_label;
 
+/// Room for a state such as "Calibrated with a different shape" in two lines.
+const WORDS_WIDTH: f32 = 180.0;
+
+/// The height with a state of two lines and the button under it, so that a state that changes
+/// doesn't move the page.
+pub(super) const TILE_HEIGHT: f32 = 144.0;
+
 fn tile(
     drawing: impl IntoElement,
     name: impl Into<SharedString>,
@@ -27,20 +34,31 @@ fn tile(
         .flex_basis(px(360.0))
         .flex_grow(1.0)
         .min_w_0()
-        .min_h(px(124.0))
+        .min_h(px(TILE_HEIGHT))
         .py_3()
         .child(div().flex_none().w(px(130.0)).child(drawing))
         .child(
+            // The button goes under the words when both don't fit side by side.
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
-                .flex_col()
-                .gap_1()
-                .child(ui::card_title(p, name))
-                .child(div().flex().flex_wrap().gap_x_4().children(states)),
+                .flex_wrap()
+                .items_center()
+                .gap_x_4()
+                .gap_y_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(WORDS_WIDTH))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(ui::card_title(p, name))
+                        .child(div().flex().flex_wrap().gap_x_4().children(states)),
+                )
+                .children(change),
         )
-        .children(change)
 }
 
 impl HomeView {
@@ -163,5 +181,81 @@ impl HomeView {
             change,
             p,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::test::TestWindowExt as _;
+    use gpui::{
+        AppContext as _, InteractiveElement as _, Render, TestAppContext, TestSupportExt as _,
+        Window,
+    };
+
+    use super::*;
+    use crate::test_app::{inside, text_lines};
+    use crate::theme::PALETTE;
+
+    struct Page {
+        width: f32,
+        state: &'static str,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let p = &PALETTE;
+            let state = ui::status(Icon::Warning, p.warning_ink, self.state, p);
+            let change = button("change", "Change", ButtonKind::Secondary, p);
+            div().flex().flex_col().items_start().underline().child(
+                tile(div().h(px(80.0)), "Screen 1", vec![state], Some(change), p)
+                    .id("tile")
+                    .test_support()
+                    .flex_none()
+                    .w(px(self.width)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_words_and_the_button_of_a_tile_have_their_own_place_at_every_width(
+        cx: &mut TestAppContext,
+    ) {
+        crate::test_app::start(cx);
+        let window = cx.add_window(|_, _| Page {
+            width: 0.0,
+            state: "",
+        });
+        for width in (360_u16..=760).step_by(20).map(f32::from) {
+            for state in [
+                "Calibrated",
+                "Calibrated with a different shape",
+                "Couldn't read the saved calibration",
+            ] {
+                window
+                    .update(cx, |page, _, _| (page.width, page.state) = (width, state))
+                    .expect("test window open");
+                let (tile, change, lines) = cx
+                    .update_window(window.into(), |_, window, cx| {
+                        window.render_frame(cx);
+                        let bounds = |id| window.find(id).bounds();
+                        (bounds("tile"), bounds("change"), text_lines(window))
+                    })
+                    .expect("test window open");
+                let name = format!("{state:?} at {width} px");
+                assert!(
+                    lines.len() >= 3,
+                    "{name}: the name, the state and the button"
+                );
+                assert!(inside(change, tile), "{name}: {change:?}");
+                for line in lines {
+                    assert!(inside(line, tile), "{name}: {line:?} sticks out");
+                    assert!(
+                        inside(line, change) || !line.intersects(&change),
+                        "{name}: {line:?} is under the button"
+                    );
+                }
+                assert_eq!(tile.size.height, px(TILE_HEIGHT), "{name}: the page moves");
+            }
+        }
     }
 }

@@ -1,6 +1,6 @@
 //! The app state that view tests need.
 
-use gpui::{AppContext as _, TestAppContext};
+use gpui::{AppContext as _, Bounds, Pixels, TestAppContext, Window, px};
 use odyssey_hub_common::device::{
     Device, DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
 };
@@ -48,4 +48,21 @@ pub(crate) fn tracker(uuid: [u8; 6]) -> Device {
         netcore_known: false,
         bootloader_version: FirmwareVersion::default(),
     }
+}
+
+/// Where each line of underlined text is. A view under test underlines all its text to be measured,
+/// because a frame has the place of each underline but not of the text. GPUI misplaces the underline
+/// of text that isn't aligned at the left once it wraps.
+pub(crate) fn text_lines(window: &Window) -> Vec<Bounds<Pixels>> {
+    let scale = window.scale_factor();
+    let lines = window.painted_underlines().into_iter();
+    lines
+        .map(|line| line.bounds.map(|length| px(length.as_f32() / scale)))
+        .collect()
+}
+
+/// Whether `inner` is in `outer`, give or take the rounding to whole pixels.
+pub(crate) fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    let outer = outer.dilate(px(1.0));
+    outer.contains(&inner.origin) && outer.contains(&inner.bottom_right())
 }

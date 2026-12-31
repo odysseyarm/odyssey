@@ -115,7 +115,7 @@ pub(crate) fn status_banner(
     detail: impl Into<SharedString>,
 ) -> Div {
     let ink = tone.ink(p);
-    div()
+    super::ui::fitting()
         .flex()
         .items_center()
         .gap_4()

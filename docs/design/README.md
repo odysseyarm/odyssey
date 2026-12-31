@@ -112,6 +112,9 @@ between components.
   beside it. Setting something up once can take more steps.
 - **Open details beside the list,** in a sheet, so that the list keeps its place.
 - **Avoid scrolling to the next step.** Put tiles side by side when the window is wide.
+- **Let text wrap.** It never goes past its tile or under a button. When both don't fit side by
+  side, the button goes under the text. In Desktop, start a piece with text from `fitting`
+  (`components/ui.rs`).
 - **Keep long lists short.** Give each item one line, put problems first, and add a search. Buttons
   for ticked items go under the list, so that ticking one doesn't move the others.
 - **Use `scroll_area`** (`components/scroll.rs`) for whatever scrolls in Desktop. Its scrollbar shows

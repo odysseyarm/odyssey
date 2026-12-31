@@ -10,6 +10,7 @@ use odyssey_hub_common::device::{Availability, Device};
 use odyssey_hub_common::screens::CalibratedScreen;
 
 use super::next_step::{Calibration, Now, Step, TrackerStatus, next_step};
+use super::tiles::TILE_HEIGHT;
 use super::{Changing, HomeEvent, HomeView};
 use crate::components::art::{self, picture};
 use crate::components::screen_picker::{MonitorInfo, display_diagram};
@@ -21,8 +22,8 @@ use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::moves::{is_elsewhere, move_card};
 use crate::workspace::{Alignment, Unlinked};
 
-/// The window height that the rest of the page takes.
-const REST: f32 = 250.0;
+/// The window height that the rest of the page takes: its title, the tiles and the space between.
+const REST: f32 = 128.0 + TILE_HEIGHT;
 const MIN_HEIGHT: f32 = 330.0;
 const MAX_HEIGHT: f32 = 600.0;
 /// The widest and tallest the drawing of several displays gets.
