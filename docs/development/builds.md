@@ -33,7 +33,7 @@ nix build .#checks.x86_64-linux.tracking-tests
 
 To list the available packages and checks, run `nix flake show`. The flake exports packages and checks for supported systems. Windows installer assembly needs Windows, and macOS builds need macOS.
 
-Nix fetches pinned sources first, and the sandboxed builds then run offline. The host graph includes the private `odyssey-cv` repository. Its revision in `flake.lock` must match the revision in `Cargo.lock`, and you need access to that repository to fetch it. Public SDK and firmware workspaces do not require that private source. See [`nix/common.nix`](../../nix/common.nix).
+Nix fetches pinned sources first, and the sandboxed builds then run offline. The host graph and the tracker firmware include the private `odyssey-cv` repository. Its revision in `flake.lock` must match the revision in each `Cargo.lock`, and you need access to that repository to fetch it. The public SDK and the other firmware do not require that private source. See [`nix/common.nix`](../../nix/common.nix).
 
 Nix builds the host and tracking test binaries ahead of time, and nextest runs them without rebuilding. CI uses this path through [`nix/nextest.nix`](../../nix/nextest.nix). The same tests and `.config/nextest.toml` also work with a local `cargo nextest run`. Nextest does not run doctests. To run them, use `cargo test --doc`. For routine checks, see the [contributor workflow](../../CONTRIBUTING.md).
 

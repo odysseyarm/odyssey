@@ -23,6 +23,7 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embassy_usb::driver::{Endpoint as _, EndpointError, EndpointIn as _, EndpointOut as _};
 use nalgebra::Vector3;
 use odyssey_cv::exposure::{ExposureController, Setting, Spot};
+use odyssey_cv::shots::{Detector, Sample};
 use odyssey_protocol::image::{
     IMAGE_CHUNK_CAPACITY, ImageChunk, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
@@ -995,7 +996,7 @@ async fn write_usb(
     unsent
 }
 
-/// Streams every IMU sample and raises impact reports when acceleration crosses the threshold.
+/// Streams every IMU sample and reports the shots in them.
 async fn imu_loop<I: ImuSensor, II: ImuInterrupt>(
     imu: &mut I,
     imu_int: &mut II,
@@ -1004,7 +1005,8 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt>(
     reports: &Reports,
     streams_on: &impl Fn() -> StreamSet,
 ) {
-    let mut last_impact_ts_micros: Option<u32> = None;
+    let shot_mode = || crate::settings::with_settings(|s| s.general.shot_mode());
+    let mut detector = Detector::new(shot_mode());
 
     loop {
         if !imu.has_pending_data() {
@@ -1036,28 +1038,18 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt>(
             reports.push(UnitMsg::ImuBatch(batch));
         }
 
-        // The threshold is in m/s². Impacts closer together than suppress_ms are dropped.
-        if streams_on().impact {
-            let accel_magnitude_ms2 = accel.magnitude();
-            let (threshold, suppress_ms) = crate::settings::with_settings(|s| {
-                (s.general.impact_threshold, s.general.suppress_ms)
-            });
-            let threshold_ms2 = threshold as f32;
-
-            if accel_magnitude_ms2 >= threshold_ms2 {
-                let suppress_us = u32::from(suppress_ms) * 1000;
-                let should_send = match last_impact_ts_micros {
-                    Some(last_ts) => ts_micros.wrapping_sub(last_ts) >= suppress_us,
-                    None => true,
-                };
-
-                if should_send {
-                    last_impact_ts_micros = Some(ts_micros);
-                    reports.push(UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
-                        timestamp: ts_micros,
-                    }));
-                }
-            }
+        detector.set_mode(shot_mode());
+        let shot = detector.update(&Sample {
+            timestamp_us: ts_micros,
+            accel,
+            gyro,
+        });
+        if let Some(shot) = shot
+            && streams_on().impact
+        {
+            reports.push(UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
+                timestamp: shot.timestamp_us,
+            }));
         }
     }
 }

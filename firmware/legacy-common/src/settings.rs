@@ -16,6 +16,7 @@ use embassy_futures::join::{join, join4};
 use embassy_nrf::nvmc::Nvmc;
 use embassy_time::{Duration, Timer};
 use embedded_hal_bus::spi::DeviceError;
+use odyssey_cv::shots::Mode;
 use odyssey_protocol::defaults;
 use odyssey_protocol::wire::{CameraCalibrationParams, StereoCalibrationParams};
 use paj7025::Paj7025Error;
@@ -542,6 +543,10 @@ pub struct GeneralSettings {
     pub name: heapless::String<32>,
     // CBOR index 9 held the IMU report rate in settings saved by nightly firmware of December
     // 2026. Decoding skips it, and a new field must not use it.
+    /// Whether smart shot detection is on. Settings that earlier firmware saved don't have it,
+    /// and it is off then.
+    #[n(10)]
+    pub smart_shots: Option<bool>,
 }
 
 impl Default for GeneralSettings {
@@ -556,11 +561,23 @@ impl Default for GeneralSettings {
             stereo_iso: Default::default(),
             transport_mode: odyssey_protocol::control::device::TransportMode::Ble,
             name: heapless::String::new(),
+            smart_shots: None,
         }
     }
 }
 
 impl GeneralSettings {
+    /// What counts as a shot.
+    pub fn shot_mode(&self) -> Mode {
+        if self.smart_shots == Some(true) {
+            return Mode::Smart;
+        }
+        Mode::Threshold {
+            accel: f32::from(self.impact_threshold),
+            gap_us: u32::from(self.suppress_ms) * 1_000,
+        }
+    }
+
     pub fn set_general_config(&mut self, config: &odyssey_protocol::v1::ConfigValue) {
         use odyssey_protocol::v1::ConfigValue as CV;
         match *config {

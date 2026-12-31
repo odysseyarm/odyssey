@@ -52,6 +52,8 @@ fn request_timeout(request: &Request) -> Duration {
         | Request::ReadProp(_)
         | Request::ReadConfig(_)
         | Request::WriteConfig(_)
+        | Request::GetSmartShots
+        | Request::SetSmartShots(_)
         | Request::ListBonds
         | Request::CancelPairing
         | Request::Reboot

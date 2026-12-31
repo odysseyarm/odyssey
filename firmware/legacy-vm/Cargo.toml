@@ -94,3 +94,11 @@ embassy-usb-driver = { git = "https://github.com/a6b6f64a/embassy", rev = "71081
 embassy-sync = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
 embassy-futures = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
 embassy-embedded-hal = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
+
+# odyssey-cv names odyssey-common by git URL; build against this tree's copy.
+[patch."https://github.com/odysseyarm/odyssey"]
+odyssey-common = { path = "../../crates/odyssey-common" }
+
+# odyssey-cv still names the fork's former owner; delete once its lockfile uses a6b6f64a.
+[patch."https://github.com/Abrahamh08/opencv-ros-camera"]
+opencv-ros-camera = { git = "https://github.com/a6b6f64a/opencv-ros-camera", branch = "pod-minicbor-repro" }

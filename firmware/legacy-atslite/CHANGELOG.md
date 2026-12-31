@@ -5,6 +5,10 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+### Added
+
+- Smart shot detection, which is experimental. It is off until you turn it on in the Odyssey app, in the tracker's details. While it is on, the tracker doesn't use the impact threshold and the time between shots.
+
 ### Changed
 
 - The tracker sends every sample of its motion sensor to the app, 1000 a second, instead of 100 averages a second. This firmware needs the Odyssey app that it comes with, or a newer one.

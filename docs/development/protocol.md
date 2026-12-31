@@ -86,6 +86,13 @@ controller uses brightness as a guard rather than an absolute measurement.
 It leaves a margin inside the detection bounds to avoid frequent changes.
 An exposure write briefly pauses object reports while the sensor enters Idle.
 
+`GetSmartShots` and `SetSmartShots` read and change smart shot detection. It is
+off by default. While it is on, the tracker decides itself what a shot is, and
+`ImpactThreshold` and `SuppressMs` have no effect. An `ImpactReport` then arrives
+a little later, but its timestamp is still the time of the shot. Firmware
+without these commands answers `Error::Unsupported`. `FlashSettings` saves the
+choice across restarts.
+
 The hub's brightness hint estimates relative light at the tracker from the
 calibrated marker power and distance. It can suggest a jump when the next
 pattern is out of band, but it does not replace live feedback. No recording

@@ -202,6 +202,27 @@ impl VmDevice {
         self.core.request_ok(Request::WriteConfig(value)).await
     }
 
+    /// Reads whether smart shot detection is on. Firmware without it returns `None`.
+    ///
+    /// # Errors
+    /// Returns transport, timeout, request-slot, or unexpected-reply errors.
+    pub async fn smart_shots(&self) -> Result<Option<bool>> {
+        match self.core.request(Request::GetSmartShots).await {
+            Ok(Response::SmartShots(on)) => Ok(Some(on)),
+            Err(Error::Device(odyssey_protocol::v1::Error::Unsupported)) => Ok(None),
+            Ok(other) => Err(Error::unexpected(&other)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Turns smart shot detection on or off and waits for the acknowledgement.
+    ///
+    /// # Errors
+    /// Returns transport, timeout, or device-refusal errors.
+    pub async fn set_smart_shots(&self, on: bool) -> Result<()> {
+        self.core.request_ok(Request::SetSmartShots(on)).await
+    }
+
     /// Reads each configuration section.
     ///
     /// # Errors

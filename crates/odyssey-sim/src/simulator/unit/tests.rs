@@ -219,6 +219,50 @@ fn add_bond(last: u8) -> Request {
 }
 
 #[test]
+fn smart_shots_are_off_until_turned_on_and_kept_only_once_saved() {
+    let (mut model, mut transfers) = usb_unit(SensorModel::Pag7665qn);
+    let smart = |model: &mut Model, transfers: &mut _| {
+        let messages = ask(model, transfers, Request::GetSmartShots);
+        let Ok(Response::SmartShots(on)) = answered(&messages) else {
+            panic!("no answer: {messages:?}");
+        };
+        *on
+    };
+    assert!(!smart(&mut model, &mut transfers), "off by default");
+    for saved in [false, true] {
+        let mut requests = vec![Request::SetSmartShots(true)];
+        requests.extend(saved.then_some(Request::FlashSettings));
+        for request in requests {
+            let messages = ask(&mut model, &mut transfers, request);
+            assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        }
+        assert!(smart(&mut model, &mut transfers));
+        let unit = model.units.get_mut(&UNIT_UUID).unwrap();
+        unit.configs = unit.persisted;
+        assert_eq!(smart(&mut model, &mut transfers), saved);
+    }
+}
+
+#[test]
+fn only_the_threshold_drops_shots_that_come_too_soon() {
+    for (smart_shots, counted) in [(false, 1), (true, 2)] {
+        let (mut model, mut transfers) = usb_unit(SensorModel::Pag7665qn);
+        let messages = ask(
+            &mut model,
+            &mut transfers,
+            Request::SetSmartShots(smart_shots),
+        );
+        assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        for _ in 0..2 {
+            model
+                .command(Target::unit(UNIT_UUID), Command::Shot)
+                .expect("the unit shoots");
+        }
+        assert_eq!(model.units[&UNIT_UUID].shots, counted);
+    }
+}
+
+#[test]
 fn tracking_exposure_validates_and_old_sensor_reports_unsupported() {
     let (mut model, mut transfers) = unit_on_usb();
     let pair = |exposure, gain| Request::SetTrackingExposure(TrackingExposure { exposure, gain });
@@ -628,6 +672,8 @@ fn every_request() -> Vec<Request> {
             exposure: 10,
             gain: 1,
         }),
+        Request::GetSmartShots,
+        Request::SetSmartShots(true),
     ];
     for key in rpc::TRACKER_ENDPOINT_KEYS {
         assert!(requests.iter().any(|request| request.key() == *key));

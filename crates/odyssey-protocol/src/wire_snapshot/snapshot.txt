@@ -129,6 +129,12 @@ Affects trackers, apps and dongles. See docs/development/protocol.md
   odyssey/Request/SetTrackingExposure, key c8a31c76
     takes TrackingExposure { exposure: 1, gain: 2 } = [0102]
     answers () = []
+  odyssey/Request/GetSmartShots, key c7859ff3
+    takes () = []
+    answers true = [01]
+  odyssey/Request/SetSmartShots, key 1e2911cf
+    takes true = [01]
+    answers () = []
   odyssey/UnitMsg/PairingResult, key 68364ef0
     sends PairingResult { result: Ok(BondedDevice { addr: [1, 2, 3, 4, 5, 6], name: DeviceName("ab") }) } = [0006010203040506026162], name up to 32
     sends PairingResult { result: Err(Cancelled) } = [0101]

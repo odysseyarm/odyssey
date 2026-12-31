@@ -575,9 +575,12 @@ impl Unit {
     }
 
     pub(crate) fn shot(&mut self, io: &mut Io<'_>) {
-        if self.last_shot.is_none_or(|time| {
-            io.now_ms.saturating_sub(time) >= u64::from(self.configs.suppress_ms)
-        }) {
+        // Smart detection has no gap to set.
+        if self.configs.smart_shots
+            || self.last_shot.is_none_or(|time| {
+                io.now_ms.saturating_sub(time) >= u64::from(self.configs.suppress_ms)
+            })
+        {
             self.last_shot = Some(io.now_ms);
             self.shots = self.shots.wrapping_add(1);
             if self.wanted().impact {
@@ -785,6 +788,11 @@ impl Unit {
                 if !sensor.set_tracking_exposure(&mut self.registers, pair) {
                     return Err(Error::InvalidArgument);
                 }
+                Response::Ok
+            }
+            Request::GetSmartShots => Response::SmartShots(self.configs.smart_shots),
+            Request::SetSmartShots(on) => {
+                self.configs.smart_shots = on;
                 Response::Ok
             }
             Request::FlashSettings => {

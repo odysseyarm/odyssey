@@ -202,6 +202,8 @@ endpoints!(Request => Response in tracker_endpoints, TRACKER_ENDPOINT_KEYS {
     GET_AUTO_EXPOSURE "odyssey/Request/GetAutoExposure" GetAutoExposureEp: GetAutoExposure => AutoExposure(bool);
     SET_AUTO_EXPOSURE "odyssey/Request/SetAutoExposure" SetAutoExposureEp: SetAutoExposure(body: bool) => Ok;
     SET_TRACKING_EXPOSURE "odyssey/Request/SetTrackingExposure" SetTrackingExposureEp: SetTrackingExposure(body: crate::v1::TrackingExposure) => Ok;
+    GET_SMART_SHOTS "odyssey/Request/GetSmartShots" GetSmartShotsEp: GetSmartShots => SmartShots(bool);
+    SET_SMART_SHOTS "odyssey/Request/SetSmartShots" SetSmartShotsEp: SetSmartShots(body: bool) => Ok;
 });
 
 endpoints!(DongleRequest => DongleResponse in dongle_endpoints, DONGLE_ENDPOINT_KEYS {
@@ -272,7 +274,7 @@ macro_rules! reply_bodies {
     };
 }
 
-reply_bodies!(Response { Ok, SupportedEndpoints(body), Hello(body), Prop(body), Config(body), Bonds(body), Register(body), Ota(body), NrfDfu(body), AutoExposure(body) });
+reply_bodies!(Response { Ok, SupportedEndpoints(body), Hello(body), Prop(body), Config(body), Bonds(body), Register(body), Ota(body), NrfDfu(body), AutoExposure(body), SmartShots(body) });
 reply_bodies!(DongleResponse { Ok, SupportedEndpoints(body), Hello(body), Devices(body), Bonds(body), MarkerOta(body), AccessoryBonds(body) });
 
 macro_rules! topics {

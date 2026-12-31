@@ -9,6 +9,7 @@ use odyssey_protocol::v1::{
 pub(crate) struct Configs {
     impact_threshold: u8,
     pub(crate) suppress_ms: u8,
+    pub(crate) smart_shots: bool,
     accel: AccelConfig,
     gyro: GyroConfig,
     pub(crate) camera_nf: CameraConfig,
@@ -21,6 +22,7 @@ impl Configs {
         Self {
             impact_threshold: defaults::IMPACT_THRESHOLD,
             suppress_ms: defaults::SUPPRESS_MS,
+            smart_shots: false,
             accel: odyssey_protocol::AccelConfig::default().into(),
             gyro: GyroConfig::default(),
             camera_nf: camera,

@@ -178,6 +178,14 @@ pub(crate) enum DeviceTaskMessage {
         value: u8,
         reply: Reply<()>,
     },
+    /// Whether smart shot detection is on. `None` from firmware without it.
+    GetSmartShots {
+        reply: Reply<Option<bool>>,
+    },
+    SetSmartShots {
+        on: bool,
+        reply: Reply<()>,
+    },
     /// Persist the current settings to the device's flash.
     FlashSettings {
         reply: Reply<()>,
@@ -264,6 +272,8 @@ impl DeviceTaskMessage {
             | Self::WriteRegister { .. }
             | Self::ReadConfig { .. }
             | Self::WriteConfig { .. }
+            | Self::GetSmartShots { .. }
+            | Self::SetSmartShots { .. }
             | Self::FlashSettings { .. } => ImageConflict::NeedsSettings,
             Self::OtaExchange { .. }
             | Self::WriteOtaObject { .. }
@@ -302,8 +312,12 @@ impl DeviceTaskMessage {
             Self::ReadRegister { reply, .. } | Self::ReadConfig { reply, .. } => {
                 let _ = reply.send(Err(reason.into()));
             }
+            Self::GetSmartShots { reply } => {
+                let _ = reply.send(Err(reason.into()));
+            }
             Self::WriteRegister { reply, .. }
             | Self::WriteConfig { reply, .. }
+            | Self::SetSmartShots { reply, .. }
             | Self::FlashSettings { reply } => {
                 let _ = reply.send(Err(reason.into()));
             }

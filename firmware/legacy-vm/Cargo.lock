@@ -48,6 +48,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c858caffa49edfc4ecc45a4bec37abd3e88041a2903816f10f990b7b41abc281"
 
 [[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "as-slice"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1033,6 +1039,7 @@ dependencies = [
  "heapless 0.9.4",
  "minicbor",
  "nalgebra",
+ "odyssey-cv",
  "odyssey-protocol",
  "odyssey-version",
  "ota-channel",
@@ -1149,6 +1156,17 @@ checksum = "67aa23140f9cdf10332dc8b700de060e0a196fd3148c1835f103df87508c6bfc"
 dependencies = [
  "kdl",
  "unicode-ident",
+]
+
+[[package]]
+name = "microfft"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2b6673eb0cc536241d6734c2ca45abfdbf90e9e7791c66a36a7ba3c315b76cf"
+dependencies = [
+ "cfg-if",
+ "num-complex",
+ "static_assertions",
 ]
 
 [[package]]
@@ -1349,6 +1367,19 @@ dependencies = [
  "num",
  "opencv-ros-camera",
  "simba",
+]
+
+[[package]]
+name = "odyssey-cv"
+version = "0.1.0"
+source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#8763e41ec2573277dc3dc320689a93df60eecba7"
+dependencies = [
+ "arrayvec",
+ "microfft",
+ "nalgebra",
+ "num",
+ "odyssey-common",
+ "opencv-ros-camera",
 ]
 
 [[package]]
@@ -1784,6 +1815,12 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "static_assertions"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "static_cell"

@@ -277,6 +277,32 @@ impl DeviceHandler {
         let _ = reply.send(result);
     }
 
+    pub(super) async fn on_get_smart_shots(&mut self, reply: Reply<Option<bool>>) {
+        let links = self.request_links();
+        self.pause_sensor_streams(&links, "GetSmartShots").await;
+        let result = call_over_links(
+            &links,
+            CALL_TIMEOUT,
+            "get_smart_shots",
+            |device: VmDevice| async move { device.smart_shots().await },
+        )
+        .await;
+        let _ = reply.send(result);
+    }
+
+    pub(super) async fn on_set_smart_shots(&mut self, on: bool, reply: Reply<()>) {
+        let links = self.request_links();
+        self.pause_sensor_streams(&links, "SetSmartShots").await;
+        let result = call_over_links(
+            &links,
+            CALL_TIMEOUT,
+            "set_smart_shots",
+            |device: VmDevice| async move { device.set_smart_shots(on).await },
+        )
+        .await;
+        let _ = reply.send(result);
+    }
+
     pub(super) async fn on_flash_settings(&mut self, reply: Reply<()>) {
         if let Err(error) = self.prepare_saving().await {
             let _ = reply.send(Err(error));

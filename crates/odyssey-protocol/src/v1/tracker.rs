@@ -142,6 +142,12 @@ pub enum Request {
     /// Exposure must fit the configured frame rate and sensor readout timing; invalid exposure
     /// or gain returns [`Error::InvalidArgument`].
     SetTrackingExposure(TrackingExposure),
+    /// Reads whether smart shot detection is on. Answered with [`Response::SmartShots`].
+    GetSmartShots,
+    /// Turns smart shot detection on or off. It is off by default. While it is on, the tracker
+    /// doesn't use [`ConfigValue::ImpactThreshold`] and [`ConfigValue::SuppressMs`]. Answered with
+    /// [`Response::Ok`]. The value is not saved until [`Request::FlashSettings`].
+    SetSmartShots(bool),
 }
 
 /// Property value answering [`Request::ReadProp`]. Variants follow [`PropId`].
@@ -192,6 +198,8 @@ pub enum Response {
     NrfDfu(crate::ota::nrf_dfu::Reply),
     /// Answers [`Request::GetAutoExposure`].
     AutoExposure(bool),
+    /// Answers [`Request::GetSmartShots`].
+    SmartShots(bool),
 }
 
 /// Message from a unit to the host: every response, event, and report on either channel.

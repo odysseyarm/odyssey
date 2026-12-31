@@ -112,7 +112,7 @@ async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images
             reply,
         },
     ];
-    let writes: [Ask<()>; 3] = [
+    let writes: [Ask<()>; 4] = [
         |reply| DeviceTaskMessage::WriteRegister {
             port: odyssey_protocol::Port::Nf,
             bank: 0,
@@ -125,8 +125,14 @@ async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images
             value: 1,
             reply,
         },
+        |reply| DeviceTaskMessage::SetSmartShots { on: true, reply },
         |reply| DeviceTaskMessage::FlashSettings { reply },
     ];
+    let refused = harness
+        .ask(|reply| DeviceTaskMessage::GetSmartShots { reply })
+        .await
+        .expect_err("refused");
+    assert!(refused.to_string().contains("reboot"), "{refused}");
     for request in reads {
         let refused = harness.ask(request).await.expect_err("refused");
         assert!(refused.to_string().contains("reboot"), "{refused}");

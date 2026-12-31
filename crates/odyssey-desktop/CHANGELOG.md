@@ -83,6 +83,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - **Devices** in the menu shows a mark when a tracker, dongle or accessory needs something from you, such as a firmware update, an app update or a USB cable. Point at it to see what.
 - Apps made with the Odyssey SDK can get all calibrated screens at once, and hear about a new calibration while they run. They need an SDK that has `get_screen_list` and `subscribe_screen_list`.
 - **Save support file** in Settings puts the app's logs and the versions of your system, trackers and dongles in one file, to send when something doesn't work. The logs say which app and system they are from, and no longer grow without limit.
+- Trackers can use smart shot detection, which is experimental and off by default. To try it, open a tracker on **Devices**, select **Show details**, and turn on **Smart detection** under **Shot detection**. It needs tracker firmware that has it.
 
 ### Fixed
 

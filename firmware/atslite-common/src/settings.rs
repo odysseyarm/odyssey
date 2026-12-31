@@ -16,6 +16,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_time::{Duration, Timer};
 use odyssey_cv::exposure::{Limits, Setting};
+use odyssey_cv::shots::Mode;
 use odyssey_protocol::defaults::{self, pag7665};
 use odyssey_protocol::pag7665::{
     AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, EXPOSURE_REGISTER, Exposure, FRAME_RATE_REGISTER,
@@ -250,6 +251,10 @@ pub struct GeneralSettings {
     pub name: heapless::String<32>,
     // CBOR index 9 held the IMU report rate in settings saved by nightly firmware of December
     // 2026. Decoding skips it, and a new field must not use it.
+    /// Whether smart shot detection is on. Settings that earlier firmware saved don't have it,
+    /// and it is off then.
+    #[n(10)]
+    pub smart_shots: Option<bool>,
 }
 
 impl Default for GeneralSettings {
@@ -268,6 +273,7 @@ impl Default for GeneralSettings {
                 t: [0.0; 3],
             },
             name: heapless::String::new(),
+            smart_shots: None,
         }
     }
 }
@@ -300,6 +306,17 @@ impl GeneralSettings {
             self.camera_model_nf = default.camera_model_nf;
         }
         self
+    }
+
+    /// What counts as a shot.
+    pub fn shot_mode(&self) -> Mode {
+        if self.smart_shots == Some(true) {
+            return Mode::Smart;
+        }
+        Mode::Threshold {
+            accel: f32::from(self.impact_threshold),
+            gap_us: u32::from(self.suppress_ms) * 1_000,
+        }
     }
 
     pub fn set_general_config(&mut self, config: &odyssey_protocol::v1::ConfigValue) {

@@ -374,6 +374,10 @@ impl DeviceHandler {
             } => {
                 self.on_write_config(setting, value, reply).await;
             }
+            DeviceTaskMessage::GetSmartShots { reply } => self.on_get_smart_shots(reply).await,
+            DeviceTaskMessage::SetSmartShots { on, reply } => {
+                self.on_set_smart_shots(on, reply).await;
+            }
             DeviceTaskMessage::FlashSettings { reply } => self.on_flash_settings(reply).await,
             DeviceTaskMessage::PairingLink { reply } => {
                 let _ = reply.send(self.pairing_link());

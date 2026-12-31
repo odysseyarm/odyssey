@@ -226,6 +226,19 @@ impl HubDevice {
             .await
     }
 
+    /// Whether the tracker's smart shot detection is on. `None` on firmware without it.
+    pub async fn smart_shots(&self) -> Result<Option<bool>, HubError> {
+        self.task("smart_shots")?
+            .request(|reply| DeviceTaskMessage::GetSmartShots { reply })
+            .await
+    }
+
+    pub async fn set_smart_shots(&self, on: bool) -> Result<(), HubError> {
+        self.task("set_smart_shots")?
+            .request(|reply| DeviceTaskMessage::SetSmartShots { on, reply })
+            .await
+    }
+
     /// Has the device keep its settings when it is turned off.
     pub async fn flash_settings(&self) -> Result<(), HubError> {
         self.task("flash_settings")?

@@ -139,6 +139,8 @@ struct FakeUnit {
     loses_features: bool,
     /// Whether it knows its cameras. Without them, a tracker has no aim.
     cameras: bool,
+    /// Whether its smart shot detection is on. Older firmware has none.
+    smart_shots: Option<bool>,
     /// Its answers to marker hints never get through.
     loses_hints: bool,
     /// The exposure and gain registers it still has from last time. Otherwise it was set to
@@ -193,6 +195,11 @@ fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
         | Request::MarkerHint(_) => Ok(Response::Ok),
         Request::ReadConfig(id) if unit.cameras => aim::config(*id),
         Request::GetAutoExposure => Ok(Response::AutoExposure(true)),
+        Request::GetSmartShots => unit
+            .smart_shots
+            .map(Response::SmartShots)
+            .ok_or(WireError::Unsupported),
+        Request::SetSmartShots(_) if unit.smart_shots.is_some() => Ok(Response::Ok),
         Request::ReadRegister(register) => {
             let (exposure, gain) = unit.kept.unwrap_or((0x81, 5));
             Ok(Response::Register(odyssey_protocol::ReadRegisterResponse {
@@ -668,6 +675,30 @@ async fn streams_start_again_when_the_markers_did_not() {
             .await
         );
         tokio::time::sleep(STREAMS_RETRY_INTERVAL).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn smart_shot_detection_can_only_be_changed_where_the_firmware_has_it() {
+    for smart_shots in [None, Some(false), Some(true)] {
+        let unit = FakeUnit {
+            smart_shots,
+            ..FakeUnit::default()
+        };
+        let mut link = FakeLink::spawn(unit, hello(ALL_CAPABILITIES, IDENTITY));
+        let harness = start_handler_with_links(over_cable(link.device.clone()));
+        let read = harness
+            .ask(|reply| DeviceTaskMessage::GetSmartShots { reply })
+            .await;
+        assert_eq!(read, Ok(smart_shots));
+        let written = harness
+            .ask(|reply| DeviceTaskMessage::SetSmartShots { on: true, reply })
+            .await;
+        assert_eq!(written.is_ok(), smart_shots.is_some(), "{written:?}");
+        assert!(
+            link.receives(|request| matches!(request, Request::SetSmartShots(true)))
+                .await
+        );
     }
 }
 

@@ -204,6 +204,16 @@ async fn handle_request(
             respond(origin, id, key, Ok(Response::Ok), false).await;
         }
 
+        Request::GetSmartShots => {
+            let on = settings::with_settings(|s| s.general.smart_shots == Some(true));
+            respond(origin, id, key, Ok(Response::SmartShots(on)), false).await;
+        }
+
+        Request::SetSmartShots(on) => {
+            settings::with_settings(|s| s.general.smart_shots = Some(on));
+            respond(origin, id, key, Ok(Response::Ok), false).await;
+        }
+
         Request::SetName(name) => {
             info!("SetName: {:?}", name.as_str());
             settings::with_settings(|s| {
