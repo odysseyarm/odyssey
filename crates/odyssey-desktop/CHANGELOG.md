@@ -24,7 +24,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - A dongle is called after the tracker it is paired with, for example "Dongle for Left gun". Before, it was called by its serial number, which is on its page now.
 - Devices shows each tracker, dongle and accessory as a tile with its picture, how it is connected, its battery and any problem. Select one to open its settings and its firmware. Before, a dongle was spread over a firmware card, a connection card and the pairing page.
 - With more than five trackers, Devices lists them one per line with their screen, exposure, battery and connection. Trackers with a problem or a low battery come first, and you can search the list or show one screen. **Pictures** shows them as tiles instead.
-- A tracker's page has its screen, its exposure, its name, and its sight offset and shot delay. The camera preview opens from there too. **Show details** has the rest: camera and shot detection, and its pairings.
+- A tracker's page has its name, its screen, its exposure, and its sight offset and shot delay. You can change the name while the tracker is connected through a dongle, too. The camera preview opens from there too. **Show details** has the rest: camera and shot detection, and its pairings.
 - To change several trackers at once, tick them on Devices and choose a screen or where their exposure comes from. **Undo** puts each one back to what it had.
 - With more than five trackers, the lists in Home and Zero tracker have a search, scroll in their own space and keep the chosen tracker at the top.
 - USB diagnostics moved from Devices to Settings. Devices links to them when nothing is connected. Settings also shows when a newer Odyssey app is available.

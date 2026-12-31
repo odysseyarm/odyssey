@@ -118,12 +118,10 @@ impl DevicesView {
                     let tracker = drawn(art::Device::Tracker, updating);
                     return Some((titled(name, cx), sheet.show(tracker, window, p)));
                 };
-                let title = row.update(cx, |row, cx| row.title(p, cx));
                 let sheet = self.tracker_sheet(uuid, &row, p, cx);
-                (
-                    Self::sheet_header(title, p, cx),
-                    sheet.show(drawn(art::Device::Tracker, true), window, p),
-                )
+                let name = self.hub.read(cx).name_of(uuid);
+                let drawing = drawn(art::Device::Tracker, true);
+                (titled(name, cx), sheet.show(drawing, window, p))
             }
             Open::Connection(radio) => {
                 let (name, sheet) = self.connection_sheet(&radio, p, cx)?;
@@ -177,7 +175,7 @@ pub(super) fn rename_field(
         .flex()
         .items_center()
         .gap_2()
-        .child(div().w(px(280.0)).child(Input::new(input)))
+        .child(div().w(px(220.0)).child(Input::new(input)))
         .child(save)
         .child(cancel)
 }

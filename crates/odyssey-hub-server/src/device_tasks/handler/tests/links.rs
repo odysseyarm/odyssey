@@ -503,6 +503,24 @@ async fn a_name_given_over_the_cable_is_known_when_the_tracker_comes_back_over_b
     }
 }
 
+/// A name needs no cable.
+#[tokio::test]
+async fn a_tracker_takes_a_name_over_a_dongle() {
+    let mut link = FakeLink::new();
+    let harness = start_handler_with_links(over_dongle(link.device.clone()));
+    harness
+        .ask(|reply| DeviceTaskMessage::SetDeviceName {
+            name: "Left".to_owned(),
+            reply,
+        })
+        .await
+        .expect("the tracker takes the name");
+    assert!(
+        link.receives(|request| matches!(request, Request::SetName(_)))
+            .await
+    );
+}
+
 /// Writing flash is slow, whichever link the request takes.
 #[tokio::test(start_paused = true)]
 async fn a_tracker_gets_the_same_time_to_save_over_either_link() {
