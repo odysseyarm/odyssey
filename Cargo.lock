@@ -6100,7 +6100,7 @@ dependencies = [
 [[package]]
 name = "gpui-goo"
 version = "0.1.0"
-source = "git+https://github.com/a6b6f64a/gpui-goo#b3fd761a141139548199bc7deac6f4de9ec778ae"
+source = "git+https://github.com/a6b6f64a/gpui-goo#7e356a4130af8f75306d04555fedf3e82328ca7c"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
