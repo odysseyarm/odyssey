@@ -345,10 +345,11 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                 shot_mode.set(control.settings.general.shot_mode());
                                 Ok(Response::Ok)
                             }
-                            Request::SetSmartShots(on) => {
-                                control.settings.general.smart_shots = Some(on);
-                                shot_mode.set(control.settings.general.shot_mode());
-                                Ok(Response::Ok)
+                            Request::SetShotDetectionMode(mode) => {
+                                let general = &mut control.settings.general;
+                                let set = general.set_shot_detection_mode(mode);
+                                shot_mode.set(general.shot_mode());
+                                set.map(|()| Response::Ok)
                             }
                             Request::FlashSettings => {
                                 control.settings.pajs = PajsSettings::read_from_pajs(

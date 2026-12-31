@@ -7,7 +7,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
-- Smart shot detection, which is experimental. It is off until you turn it on in the Odyssey app, in the tracker's details. While it is on, the tracker doesn't use the impact threshold and the time between shots.
+- Smart shot detection, which is experimental. It is off until you choose **Smart** as the **Shot detection mode** in the Odyssey app, in the tracker's details. While it is on, the tracker doesn't use the impact threshold and the shot detection delay.
 
 ### Changed
 

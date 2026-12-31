@@ -16,18 +16,18 @@ use gpui::{
 use odyssey_hub_common::config::ExposureMode;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_server::HubService;
+use odyssey_protocol::v1::ShotDetectionMode;
 
 use super::exposure_sliders::ExposureSliders;
 use super::field_issue::{FieldIssue, visible_issue};
-use super::general_config::{IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD, SmartShots};
-use super::number_field::{bind_text, limited_row, push_text};
+use super::general_config::{IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD, uses_threshold};
+use super::number_field::{bind_text, limited_row, push_text, row};
 use super::op_status::{NoHub, OpStatus, hub_failure, status_line};
 use super::pag_sensor_panel::PagPanel;
 use super::paj_sensor_panel::PajPanel;
 use super::product_ids::SensorFamily;
 use super::settings_form::{LoadTarget, SettingsForm, read_from_device, write_to_device};
 use super::tracker_exposure::{ExposureSource, exposure_source};
-use crate::components::checkbox::{LABEL_INDENT, checkbox};
 use crate::components::ui::{self, Button, ButtonKind, button};
 use crate::hub::HubHandle;
 use crate::runtime;
@@ -452,40 +452,42 @@ impl SensorSettings {
             ))
     }
 
-    /// Turns smart shot detection on or off. It takes effect with the other fields.
-    fn smart_shots(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let smart_shots = self.form.smart_shots;
-        let note = if smart_shots == SmartShots::Unsupported {
-            "This needs newer tracker firmware."
-        } else {
-            "Experimental. The tracker tells shots from other movement by itself and doesn't use the two values below. Try it with your gun before you rely on it."
+    /// Chooses the shot detection mode. It takes effect with the other fields.
+    fn shot_detection_mode(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let modes = self.form.shot_detection.as_ref();
+        let selected = modes.map(|modes| modes.selected);
+        let has = |mode| modes.is_some_and(|modes| modes.available.contains(&mode));
+        let note = match selected {
+            Some(ShotDetectionMode::Unknown(_)) => {
+                "This tracker uses a mode that needs a newer Odyssey app."
+            }
+            Some(_) if !has(ShotDetectionMode::Smart) => "Smart needs newer tracker firmware.",
+            _ => {
+                "Smart is experimental. The tracker tells shots from other movement by itself and doesn't use the two values below. Try it with your gun before you rely on it."
+            }
         };
-        let toggle = checkbox(
-            SharedString::from(format!("sensor-smart-shots-{}", self.key)),
-            "Smart detection",
-            smart_shots == SmartShots::On,
-            p,
-        )
-        .disabled(self.form.loading || !smart_shots.can_change())
-        .on_click(cx.listener(|this, on: &bool, _, cx| {
-            this.form.smart_shots = SmartShots::from_device(Some(*on));
-            cx.notify();
-        }));
-        div()
+        let buttons = [
+            (ShotDetectionMode::Threshold, "shots-threshold", "Threshold"),
+            (ShotDetectionMode::Smart, "shots-smart", "Smart"),
+        ]
+        .map(|(mode, id, label)| {
+            let kind = ButtonKind::choice(selected == Some(mode));
+            self.action(id, label, kind, p)
+                .disabled(self.form.loading || !has(mode))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(modes) = &mut this.form.shot_detection {
+                        modes.selected = mode;
+                        cx.notify();
+                    }
+                }))
+        });
+        let field = div()
             .flex()
             .flex_col()
             .gap_1()
-            .pb_1()
-            .text_sm()
-            .child(div().flex().child(toggle))
-            .child(
-                div()
-                    .pl(px(LABEL_INDENT))
-                    .text_xs()
-                    .text_color(p.fg_muted)
-                    .child(note),
-            )
-            .into_any_element()
+            .child(ui::choices(p, buttons))
+            .child(div().text_xs().text_color(p.fg_muted).child(note));
+        row("Shot detection mode", field, p)
     }
 
     fn render_general(
@@ -496,27 +498,27 @@ impl SensorSettings {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let issue = |field: &str| visible_issue(issues, field, show_issues);
-        let smart = self.form.smart_shots == SmartShots::On;
+        let ignored = !uses_threshold(self.form.shot_detection.as_ref());
         div().flex().flex_col().gap_3().child(section(
             "Shot detection",
             palette,
             [
-                self.smart_shots(palette, cx),
+                self.shot_detection_mode(palette, cx).into_any_element(),
                 limited_row(
                     IMPACT_THRESHOLD_FIELD,
                     &self.impact_threshold,
                     None,
                     issue(IMPACT_THRESHOLD_FIELD),
-                    smart,
+                    ignored,
                     palette,
                 )
                 .into_any_element(),
                 limited_row(
                     SUPPRESS_FIELD,
                     &self.suppress_ms,
-                    Some("milliseconds".into()),
+                    Some("milliseconds between shots".into()),
                     issue(SUPPRESS_FIELD),
-                    smart,
+                    ignored,
                     palette,
                 )
                 .into_any_element(),
@@ -838,44 +840,53 @@ async fn run_operation(
 mod tests {
     use gpui::test::TestWindowExt as _;
     use gpui::{AppContext as _, TestAppContext, point};
+    use odyssey_protocol::v1::ShotDetectionModes;
 
     use super::*;
 
     #[gpui::test]
-    fn smart_detection_can_only_be_changed_once_the_tracker_said_it_has_it(
-        cx: &mut TestAppContext,
-    ) {
+    fn only_a_shot_detection_mode_that_the_tracker_has_can_be_chosen(cx: &mut TestAppContext) {
+        const THRESHOLD: ShotDetectionMode = ShotDetectionMode::Threshold;
+        const SMART: ShotDetectionMode = ShotDetectionMode::Smart;
+        const LATER: ShotDetectionMode = ShotDetectionMode::Unknown(2);
         crate::test_app::start(cx);
         let device = crate::test_app::tracker([1; 6]);
         let panel = cx.add_window(|window, cx| SensorSettings::new(device, window, cx));
-        for (before, loading, after) in [
-            (SmartShots::Off, false, SmartShots::On),
-            (SmartShots::On, false, SmartShots::Off),
-            (SmartShots::Off, true, SmartShots::Off),
-            (SmartShots::Unknown, false, SmartShots::Unknown),
-            (SmartShots::Unsupported, false, SmartShots::Unsupported),
+        let both = |selected: ShotDetectionMode| {
+            ShotDetectionModes::from_saved(Some(selected.code()), [THRESHOLD, SMART])
+        };
+        let only = ShotDetectionModes::from_saved(None, [THRESHOLD]);
+        let newer = ShotDetectionModes::from_saved(Some(2), [THRESHOLD, LATER]);
+        for (before, loading, button, after) in [
+            (Some(both(THRESHOLD)), false, "smart", Some(SMART)),
+            (Some(both(SMART)), false, "threshold", Some(THRESHOLD)),
+            (Some(both(THRESHOLD)), true, "smart", Some(THRESHOLD)),
+            (Some(only), false, "smart", Some(THRESHOLD)),
+            (Some(newer.clone()), false, "smart", Some(LATER)),
+            (Some(newer), false, "threshold", Some(THRESHOLD)),
+            (None, false, "smart", None),
         ] {
             panel
                 .update(cx, |panel, _, cx| {
-                    panel.form.smart_shots = before;
+                    panel.form.shot_detection = before.clone();
                     panel.form.loading = loading;
                     cx.notify();
                 })
                 .expect("test window open");
             cx.update_window(panel.into(), |_, window, cx| {
                 window.render_frame(cx);
-                window.click_at(
-                    "sensor-smart-shots-010101010101",
-                    point(px(LABEL_INDENT + 5.0), px(10.0)),
-                    cx,
-                );
+                let id = SharedString::from(format!("sensor-shots-{button}-010101010101"));
+                window.click_at(id, point(px(10.0), px(10.0)), cx);
             })
             .expect("test window open");
             cx.run_until_parked();
-            let clicked = panel
-                .update(cx, |panel, _, _| panel.form.smart_shots)
+            let selected = panel
+                .update(cx, |panel, _, _| {
+                    let modes = panel.form.shot_detection.as_ref();
+                    modes.map(|modes| modes.selected)
+                })
                 .expect("test window open");
-            assert_eq!(clicked, after, "{before:?}, loading: {loading}");
+            assert_eq!(selected, after, "{before:?}, loading: {loading}, {button}");
         }
     }
 }

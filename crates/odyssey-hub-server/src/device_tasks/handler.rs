@@ -374,9 +374,11 @@ impl DeviceHandler {
             } => {
                 self.on_write_config(setting, value, reply).await;
             }
-            DeviceTaskMessage::GetSmartShots { reply } => self.on_get_smart_shots(reply).await,
-            DeviceTaskMessage::SetSmartShots { on, reply } => {
-                self.on_set_smart_shots(on, reply).await;
+            DeviceTaskMessage::GetShotDetectionModes { reply } => {
+                self.on_get_shot_detection_modes(reply).await;
+            }
+            DeviceTaskMessage::SetShotDetectionMode { mode, reply } => {
+                self.on_set_shot_detection_mode(mode, reply).await;
             }
             DeviceTaskMessage::FlashSettings { reply } => self.on_flash_settings(reply).await,
             DeviceTaskMessage::PairingLink { reply } => {

@@ -3,7 +3,7 @@
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::v1::{
     BondRecord, BondRef, BondSlot, BondedDevice, ConfigId, ConfigValue, PairingStart, Prop, PropId,
-    Request, Response, Vendor, VendorData,
+    Request, Response, ShotDetectionMode, ShotDetectionModes, Vendor, VendorData,
 };
 use odyssey_protocol::{DeviceName, FirmwareVersion, Port, Register, WriteRegister, ota};
 
@@ -202,25 +202,30 @@ impl VmDevice {
         self.core.request_ok(Request::WriteConfig(value)).await
     }
 
-    /// Reads whether smart shot detection is on. Firmware without it returns `None`.
+    /// Reads the shot detection modes of the tracker. Firmware without the request only has the
+    /// threshold.
     ///
     /// # Errors
     /// Returns transport, timeout, request-slot, or unexpected-reply errors.
-    pub async fn smart_shots(&self) -> Result<Option<bool>> {
-        match self.core.request(Request::GetSmartShots).await {
-            Ok(Response::SmartShots(on)) => Ok(Some(on)),
-            Err(Error::Device(odyssey_protocol::v1::Error::Unsupported)) => Ok(None),
+    pub async fn shot_detection_modes(&self) -> Result<ShotDetectionModes> {
+        match self.core.request(Request::GetShotDetectionModes).await {
+            Ok(Response::ShotDetectionModes(modes)) => Ok(modes),
+            Err(Error::Device(odyssey_protocol::v1::Error::Unsupported)) => Ok(
+                ShotDetectionModes::from_saved(None, [ShotDetectionMode::Threshold]),
+            ),
             Ok(other) => Err(Error::unexpected(&other)),
             Err(error) => Err(error),
         }
     }
 
-    /// Turns smart shot detection on or off and waits for the acknowledgement.
+    /// Chooses the shot detection mode and waits for the acknowledgement.
     ///
     /// # Errors
     /// Returns transport, timeout, or device-refusal errors.
-    pub async fn set_smart_shots(&self, on: bool) -> Result<()> {
-        self.core.request_ok(Request::SetSmartShots(on)).await
+    pub async fn set_shot_detection_mode(&self, mode: ShotDetectionMode) -> Result<()> {
+        self.core
+            .request_ok(Request::SetShotDetectionMode(mode))
+            .await
     }
 
     /// Reads each configuration section.

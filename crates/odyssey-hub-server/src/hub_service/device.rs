@@ -9,6 +9,7 @@ use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::screens::TrackerScreens;
 use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_protocol::image::ImageStreamConfig;
+use odyssey_protocol::v1::{ShotDetectionMode, ShotDetectionModes};
 use odyssey_protocol::{Port, ota};
 use tokio::sync::watch;
 
@@ -226,16 +227,16 @@ impl HubDevice {
             .await
     }
 
-    /// Whether the tracker's smart shot detection is on. `None` on firmware without it.
-    pub async fn smart_shots(&self) -> Result<Option<bool>, HubError> {
-        self.task("smart_shots")?
-            .request(|reply| DeviceTaskMessage::GetSmartShots { reply })
+    /// The shot detection modes of the tracker, and the one it uses.
+    pub async fn shot_detection_modes(&self) -> Result<ShotDetectionModes, HubError> {
+        self.task("shot_detection_modes")?
+            .request(|reply| DeviceTaskMessage::GetShotDetectionModes { reply })
             .await
     }
 
-    pub async fn set_smart_shots(&self, on: bool) -> Result<(), HubError> {
-        self.task("set_smart_shots")?
-            .request(|reply| DeviceTaskMessage::SetSmartShots { on, reply })
+    pub async fn set_shot_detection_mode(&self, mode: ShotDetectionMode) -> Result<(), HubError> {
+        self.task("set_shot_detection_mode")?
+            .request(|reply| DeviceTaskMessage::SetShotDetectionMode { mode, reply })
             .await
     }
 

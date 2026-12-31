@@ -10,7 +10,9 @@ use odyssey_protocol::control::ble_address;
 use odyssey_protocol::pag7665::{
     CONFIGURED_BANK, EXPOSURE_REGISTER, Exposure, FRAME_RATE_REGISTER, GAIN_REGISTER,
 };
-use odyssey_protocol::v1::{Capabilities, ConfigId, ConfigValue, PairingError};
+use odyssey_protocol::v1::{
+    Capabilities, ConfigId, ConfigValue, PairingError, ShotDetectionMode, ShotDetectionModes,
+};
 use odyssey_protocol::{Port, ota};
 use odyssey_usb::Error as UsbError;
 use odyssey_usb::device::VmDevice;
@@ -277,27 +279,33 @@ impl DeviceHandler {
         let _ = reply.send(result);
     }
 
-    pub(super) async fn on_get_smart_shots(&mut self, reply: Reply<Option<bool>>) {
+    pub(super) async fn on_get_shot_detection_modes(&mut self, reply: Reply<ShotDetectionModes>) {
         let links = self.request_links();
-        self.pause_sensor_streams(&links, "GetSmartShots").await;
+        self.pause_sensor_streams(&links, "GetShotDetectionModes")
+            .await;
         let result = call_over_links(
             &links,
             CALL_TIMEOUT,
-            "get_smart_shots",
-            |device: VmDevice| async move { device.smart_shots().await },
+            "get_shot_detection_modes",
+            |device: VmDevice| async move { device.shot_detection_modes().await },
         )
         .await;
         let _ = reply.send(result);
     }
 
-    pub(super) async fn on_set_smart_shots(&mut self, on: bool, reply: Reply<()>) {
+    pub(super) async fn on_set_shot_detection_mode(
+        &mut self,
+        mode: ShotDetectionMode,
+        reply: Reply<()>,
+    ) {
         let links = self.request_links();
-        self.pause_sensor_streams(&links, "SetSmartShots").await;
+        self.pause_sensor_streams(&links, "SetShotDetectionMode")
+            .await;
         let result = call_over_links(
             &links,
             CALL_TIMEOUT,
-            "set_smart_shots",
-            |device: VmDevice| async move { device.set_smart_shots(on).await },
+            "set_shot_detection_mode",
+            |device: VmDevice| async move { device.set_shot_detection_mode(mode).await },
         )
         .await;
         let _ = reply.send(result);

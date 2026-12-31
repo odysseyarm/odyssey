@@ -1,51 +1,17 @@
 //! The device's general config: what counts as a shot.
 
 use odyssey_hub_server::{HubDevice, ImpactSetting};
+use odyssey_protocol::v1::{ShotDetectionMode, ShotDetectionModes};
 
 use super::field_issue::{FieldChecker, FieldIssue};
 
 // Field names are shared between the parser and the form so an issue can be
 // routed back to the input that produced it.
 pub(super) const IMPACT_THRESHOLD_FIELD: &str = "Impact threshold";
-pub(super) const SUPPRESS_FIELD: &str = "Minimum impact gap";
+// The name that Mantis uses for it.
+pub(super) const SUPPRESS_FIELD: &str = "Shot detection delay";
 
-/// Whether the tracker uses its smart shot detection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum SmartShots {
-    /// Nobody knows yet, or reading it failed. Writing leaves it as it is.
-    #[default]
-    Unknown,
-    /// The firmware doesn't have it.
-    Unsupported,
-    Off,
-    On,
-}
-
-impl SmartShots {
-    /// What the device answered.
-    pub(super) const fn from_device(on: Option<bool>) -> Self {
-        match on {
-            None => Self::Unsupported,
-            Some(false) => Self::Off,
-            Some(true) => Self::On,
-        }
-    }
-
-    /// What to write to the device, if anything.
-    const fn to_device(self) -> Option<bool> {
-        match self {
-            Self::Unknown | Self::Unsupported => None,
-            Self::Off => Some(false),
-            Self::On => Some(true),
-        }
-    }
-
-    pub(super) const fn can_change(self) -> bool {
-        self.to_device().is_some()
-    }
-}
-
-/// When a shot counts without smart detection. Both take every number of their type.
+/// When a shot counts by the threshold. Both take every number of their type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Threshold {
     impact_threshold: u8,
@@ -55,23 +21,32 @@ struct Threshold {
 /// What to write to the device's general config.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GeneralValues {
-    smart_shots: Option<bool>,
-    /// `None` while smart detection is on. It doesn't use them, so whatever is in the disabled
-    /// fields must not block a save.
+    /// `None` when there is nothing to choose, or nobody knows what the tracker has.
+    shot_detection: Option<ShotDetectionMode>,
+    /// `None` when the tracker doesn't use them. Whatever is in the disabled fields must not block
+    /// a save.
     threshold: Option<Threshold>,
 }
 
+/// Whether the threshold fields have an effect. They do on a tracker that wasn't read.
+pub(super) fn uses_threshold(shot_detection: Option<&ShotDetectionModes>) -> bool {
+    shot_detection.is_none_or(|modes| modes.selected == ShotDetectionMode::Threshold)
+}
+
 pub(super) fn general_parse(
-    smart_shots: SmartShots,
+    shot_detection: Option<&ShotDetectionModes>,
     impact_threshold: &str,
     suppress_ms: &str,
 ) -> Result<GeneralValues, Vec<FieldIssue>> {
-    let threshold = match smart_shots {
-        SmartShots::On => None,
-        _ => Some(threshold_parse(impact_threshold, suppress_ms)?),
+    let threshold = if uses_threshold(shot_detection) {
+        Some(threshold_parse(impact_threshold, suppress_ms)?)
+    } else {
+        None
     };
     Ok(GeneralValues {
-        smart_shots: smart_shots.to_device(),
+        shot_detection: shot_detection
+            .filter(|modes| modes.available.len() > 1)
+            .map(|modes| modes.selected),
         threshold,
     })
 }
@@ -106,8 +81,8 @@ pub(super) async fn write_general_config(
             .set_impact_setting(ImpactSetting::SuppressMs, threshold.suppress_ms)
             .await?;
     }
-    if let Some(on) = values.smart_shots {
-        device.set_smart_shots(on).await?;
+    if let Some(mode) = values.shot_detection {
+        device.set_shot_detection_mode(mode).await?;
     }
     Ok(())
 }
@@ -117,40 +92,58 @@ mod tests {
     use super::*;
     use crate::components::sensor_settings::field_issue::test_support::{issues, ok};
 
+    /// The modes of a tracker that has the threshold and `other`.
+    fn choice(selected: ShotDetectionMode, other: ShotDetectionMode) -> ShotDetectionModes {
+        let available = [ShotDetectionMode::Threshold, other];
+        ShotDetectionModes::from_saved(Some(selected.code()), available)
+    }
+
+    fn only_threshold() -> ShotDetectionModes {
+        ShotDetectionModes::from_saved(None, [ShotDetectionMode::Threshold])
+    }
+
     #[test]
     fn general_collects_every_issue() {
-        for smart_shots in [
-            SmartShots::Unknown,
-            SmartShots::Unsupported,
-            SmartShots::Off,
-        ] {
-            let found = issues(general_parse(smart_shots, "300", ""));
+        let threshold = choice(ShotDetectionMode::Threshold, ShotDetectionMode::Smart);
+        for shot_detection in [None, Some(only_threshold()), Some(threshold)] {
+            let found = issues(general_parse(shot_detection.as_ref(), "300", ""));
             assert_eq!(
                 found.iter().map(|issue| issue.field).collect::<Vec<_>>(),
                 [IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD],
-                "{smart_shots:?}"
+                "{shot_detection:?}"
             );
         }
     }
 
     #[test]
-    fn smart_detection_is_written_only_if_it_was_read_and_leaves_the_threshold_alone() {
+    fn a_choice_is_written_only_where_there_is_one_and_the_threshold_only_where_it_counts() {
+        const SMART: ShotDetectionMode = ShotDetectionMode::Smart;
+        const LATER: ShotDetectionMode = ShotDetectionMode::Unknown(2);
         let threshold = Some(Threshold {
             impact_threshold: 40,
             suppress_ms: 25,
         });
-        for (read, smart_shots, threshold) in [
-            (SmartShots::Unknown, None, threshold),
-            (SmartShots::from_device(None), None, threshold),
-            (SmartShots::from_device(Some(false)), Some(false), threshold),
-            (SmartShots::from_device(Some(true)), Some(true), None),
+        for (read, shot_detection, threshold) in [
+            (None, None, threshold),
+            (Some(only_threshold()), None, threshold),
+            (
+                Some(choice(ShotDetectionMode::Threshold, SMART)),
+                Some(ShotDetectionMode::Threshold),
+                threshold,
+            ),
+            (Some(choice(SMART, SMART)), Some(SMART), None),
+            // What a newer app chose stays.
+            (Some(choice(LATER, LATER)), Some(LATER), None),
         ] {
             let expected = GeneralValues {
-                smart_shots,
+                shot_detection,
                 threshold,
             };
-            assert_eq!(ok(general_parse(read, "40", "25")), expected, "{read:?}");
+            let parsed = ok(general_parse(read.as_ref(), "40", "25"));
+            assert_eq!(parsed, expected, "{read:?}");
+            if threshold.is_none() {
+                ok(general_parse(read.as_ref(), "300", ""));
+            }
         }
-        ok(general_parse(SmartShots::On, "300", ""));
     }
 }

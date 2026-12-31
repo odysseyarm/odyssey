@@ -108,6 +108,7 @@ fn tracker(out: &mut String) {
             "PairingError",
             "Stream",
             "StreamAction",
+            "ShotDetectionMode",
         ],
     );
     framing(out);

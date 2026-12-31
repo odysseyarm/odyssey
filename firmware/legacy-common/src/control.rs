@@ -106,9 +106,9 @@ impl Control {
             Request::ReadConfig(config) => {
                 Handled::answer(self.read_config(config).map(Response::Config))
             }
-            Request::GetSmartShots => {
-                let on = self.settings.general.smart_shots == Some(true);
-                Handled::answer(Ok(Response::SmartShots(on)))
+            Request::GetShotDetectionModes => {
+                let modes = self.settings.general.shot_detection_modes();
+                Handled::answer(Ok(Response::ShotDetectionModes(modes)))
             }
             Request::SetName(name) => {
                 defmt::info!("[control] SetName: {:?}", name.as_str());
@@ -177,7 +177,7 @@ impl Control {
             | Request::StreamUpdate(_)
             | Request::ImageCommand(_)
             | Request::WriteConfig(_)
-            | Request::SetSmartShots(_)
+            | Request::SetShotDetectionMode(_)
             | Request::FlashSettings) => return Err(sensor),
         })
     }

@@ -219,39 +219,55 @@ fn add_bond(last: u8) -> Request {
 }
 
 #[test]
-fn smart_shots_are_off_until_turned_on_and_kept_only_once_saved() {
+fn a_unit_detects_shots_by_the_threshold_until_told_and_keeps_the_choice_only_once_saved() {
     let (mut model, mut transfers) = usb_unit(SensorModel::Pag7665qn);
-    let smart = |model: &mut Model, transfers: &mut _| {
-        let messages = ask(model, transfers, Request::GetSmartShots);
-        let Ok(Response::SmartShots(on)) = answered(&messages) else {
+    let selected = |model: &mut Model, transfers: &mut _| {
+        let messages = ask(model, transfers, Request::GetShotDetectionModes);
+        let Ok(Response::ShotDetectionModes(modes)) = answered(&messages) else {
             panic!("no answer: {messages:?}");
         };
-        *on
+        modes.selected
     };
-    assert!(!smart(&mut model, &mut transfers), "off by default");
-    for saved in [false, true] {
-        let mut requests = vec![Request::SetSmartShots(true)];
+    assert_eq!(
+        selected(&mut model, &mut transfers),
+        ShotDetectionMode::Threshold
+    );
+    for (saved, kept) in [
+        (false, ShotDetectionMode::Threshold),
+        (true, ShotDetectionMode::Smart),
+    ] {
+        let mut requests = vec![Request::SetShotDetectionMode(ShotDetectionMode::Smart)];
         requests.extend(saved.then_some(Request::FlashSettings));
         for request in requests {
             let messages = ask(&mut model, &mut transfers, request);
             assert!(matches!(answered(&messages), Ok(Response::Ok)));
         }
-        assert!(smart(&mut model, &mut transfers));
+        assert_eq!(
+            selected(&mut model, &mut transfers),
+            ShotDetectionMode::Smart
+        );
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
         unit.configs = unit.persisted;
-        assert_eq!(smart(&mut model, &mut transfers), saved);
+        assert_eq!(selected(&mut model, &mut transfers), kept);
     }
+    let later = Request::SetShotDetectionMode(ShotDetectionMode::Unknown(2));
+    let messages = ask(&mut model, &mut transfers, later);
+    assert!(matches!(answered(&messages), Err(Error::InvalidArgument)));
+    assert_eq!(
+        selected(&mut model, &mut transfers),
+        ShotDetectionMode::Smart
+    );
 }
 
 #[test]
 fn only_the_threshold_drops_shots_that_come_too_soon() {
-    for (smart_shots, counted) in [(false, 1), (true, 2)] {
+    for (mode, counted) in [
+        (ShotDetectionMode::Threshold, 1),
+        (ShotDetectionMode::Smart, 2),
+    ] {
         let (mut model, mut transfers) = usb_unit(SensorModel::Pag7665qn);
-        let messages = ask(
-            &mut model,
-            &mut transfers,
-            Request::SetSmartShots(smart_shots),
-        );
+        let request = Request::SetShotDetectionMode(mode);
+        let messages = ask(&mut model, &mut transfers, request);
         assert!(matches!(answered(&messages), Ok(Response::Ok)));
         for _ in 0..2 {
             model
@@ -672,8 +688,8 @@ fn every_request() -> Vec<Request> {
             exposure: 10,
             gain: 1,
         }),
-        Request::GetSmartShots,
-        Request::SetSmartShots(true),
+        Request::GetShotDetectionModes,
+        Request::SetShotDetectionMode(ShotDetectionMode::Smart),
     ];
     for key in rpc::TRACKER_ENDPOINT_KEYS {
         assert!(requests.iter().any(|request| request.key() == *key));

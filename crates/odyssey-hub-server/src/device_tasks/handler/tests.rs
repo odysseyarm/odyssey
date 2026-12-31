@@ -15,7 +15,7 @@ use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::{
     Capabilities, Channel, DeviceKind, Error as WireError, Hello, HostMsg, Request, Response,
-    Stream, StreamAction, TrackingExposure, UnitMsg,
+    ShotDetectionMode, ShotDetectionModes, Stream, StreamAction, TrackingExposure, UnitMsg,
 };
 use odyssey_usb::device::VmDevice;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -139,8 +139,8 @@ struct FakeUnit {
     loses_features: bool,
     /// Whether it knows its cameras. Without them, a tracker has no aim.
     cameras: bool,
-    /// Whether its smart shot detection is on. Older firmware has none.
-    smart_shots: Option<bool>,
+    /// The shot detection mode that it uses and has besides the threshold. Older firmware has none.
+    shot_detection_mode: Option<ShotDetectionMode>,
     /// Its answers to marker hints never get through.
     loses_hints: bool,
     /// The exposure and gain registers it still has from last time. Otherwise it was set to
@@ -195,11 +195,11 @@ fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
         | Request::MarkerHint(_) => Ok(Response::Ok),
         Request::ReadConfig(id) if unit.cameras => aim::config(*id),
         Request::GetAutoExposure => Ok(Response::AutoExposure(true)),
-        Request::GetSmartShots => unit
-            .smart_shots
-            .map(Response::SmartShots)
+        Request::GetShotDetectionModes => unit
+            .shot_detection_mode
+            .map(|used| Response::ShotDetectionModes(threshold_and(used)))
             .ok_or(WireError::Unsupported),
-        Request::SetSmartShots(_) if unit.smart_shots.is_some() => Ok(Response::Ok),
+        Request::SetShotDetectionMode(_) if unit.shot_detection_mode.is_some() => Ok(Response::Ok),
         Request::ReadRegister(register) => {
             let (exposure, gain) = unit.kept.unwrap_or((0x81, 5));
             Ok(Response::Register(odyssey_protocol::ReadRegisterResponse {
@@ -678,27 +678,38 @@ async fn streams_start_again_when_the_markers_did_not() {
     }
 }
 
+/// The modes of a unit that has the threshold and `used`.
+fn threshold_and(used: ShotDetectionMode) -> ShotDetectionModes {
+    ShotDetectionModes::from_saved(Some(used.code()), [ShotDetectionMode::Threshold, used])
+}
+
 #[tokio::test(start_paused = true)]
-async fn smart_shot_detection_can_only_be_changed_where_the_firmware_has_it() {
-    for smart_shots in [None, Some(false), Some(true)] {
+async fn a_tracker_without_shot_detection_modes_has_only_the_threshold() {
+    let threshold = ShotDetectionModes::from_saved(None, [ShotDetectionMode::Threshold]);
+    let later = ShotDetectionMode::Unknown(2);
+    for (shot_detection_mode, expected) in [(None, threshold), (Some(later), threshold_and(later))]
+    {
         let unit = FakeUnit {
-            smart_shots,
+            shot_detection_mode,
             ..FakeUnit::default()
         };
         let mut link = FakeLink::spawn(unit, hello(ALL_CAPABILITIES, IDENTITY));
         let harness = start_handler_with_links(over_cable(link.device.clone()));
         let read = harness
-            .ask(|reply| DeviceTaskMessage::GetSmartShots { reply })
+            .ask(|reply| DeviceTaskMessage::GetShotDetectionModes { reply })
             .await;
-        assert_eq!(read, Ok(smart_shots));
+        assert_eq!(read, Ok(expected));
+        let mode = ShotDetectionMode::Smart;
         let written = harness
-            .ask(|reply| DeviceTaskMessage::SetSmartShots { on: true, reply })
+            .ask(|reply| DeviceTaskMessage::SetShotDetectionMode { mode, reply })
             .await;
-        assert_eq!(written.is_ok(), smart_shots.is_some(), "{written:?}");
-        assert!(
-            link.receives(|request| matches!(request, Request::SetSmartShots(true)))
-                .await
+        assert_eq!(
+            written.is_ok(),
+            shot_detection_mode.is_some(),
+            "{written:?}"
         );
+        let sent = |request: &Request| matches!(request, Request::SetShotDetectionMode(sent) if *sent == mode);
+        assert!(link.receives(sent).await);
     }
 }
 

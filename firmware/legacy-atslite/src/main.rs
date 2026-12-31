@@ -127,7 +127,7 @@ fn load_general(stored: &shared_settings::GeneralSettings) -> settings::GeneralS
         camera_model_wf,
         stereo_iso,
         name,
-        smart_shots,
+        shot_detection_mode,
     } = stored.clone();
     settings::GeneralSettings {
         transport_mode,
@@ -139,7 +139,7 @@ fn load_general(stored: &shared_settings::GeneralSettings) -> settings::GeneralS
         camera_model_wf,
         stereo_iso,
         name,
-        smart_shots,
+        shot_detection_mode,
     }
 }
 
@@ -156,7 +156,7 @@ fn store_general(general: &settings::GeneralSettings) {
         camera_model_wf,
         stereo_iso,
         name,
-        smart_shots,
+        shot_detection_mode,
     } = general.clone();
     shared_settings::with_settings(|stored| {
         stored.general = shared_settings::GeneralSettings {
@@ -169,7 +169,7 @@ fn store_general(general: &settings::GeneralSettings) {
             camera_model_wf,
             stereo_iso,
             name,
-            smart_shots,
+            shot_detection_mode,
         };
         stored.general_write();
     });

@@ -43,6 +43,7 @@ mod limits;
 mod links;
 mod ota;
 mod report_kind;
+mod shot_detection;
 mod storage;
 mod streams;
 mod tracker;
@@ -64,7 +65,9 @@ pub type WireKey = [u8; 4];
 
 pub use bonds::{BondRecord, BondRef, BondSlot, BondedDevice, PairingResult, PairingStart};
 pub use capabilities::Capabilities;
-pub use codes::{ConfigId, DeviceKind, Error, PairingError, PropId, Stream, StreamAction};
+pub use codes::{
+    ConfigId, DeviceKind, Error, PairingError, PropId, ShotDetectionMode, Stream, StreamAction,
+};
 pub use config::{AccelConfig, CameraConfig, ConfigValue, GyroConfig, StereoConfig};
 pub use dongle::{
     Channel, DongleRequest, DongleResponse, DongleToHost, HostToDongle, MAX_DEVICES,
@@ -78,6 +81,7 @@ pub use limits::{
 pub use links::{Link, PerLink};
 pub use ota::{MAX_OTA_DATA, MAX_OTA_FRAME, OtaRequest, OtaStatus};
 pub use report_kind::{ReportKind, ReportSupport};
+pub use shot_detection::{MAX_SHOT_DETECTION_MODES, ShotDetectionModes};
 pub use streams::{StreamSet, Streams};
 pub use tracker::{HostMsg, Prop, Request, Response, StreamUpdate, TrackingExposure, UnitMsg};
 pub use vendor::{Vendor, VendorData};

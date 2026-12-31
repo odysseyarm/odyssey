@@ -12,7 +12,7 @@ use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_common::screens::TrackerScreens;
 use odyssey_hub_common::zero::ZeroOutcome;
 use odyssey_protocol::Port;
-use odyssey_protocol::v1::PairingError;
+use odyssey_protocol::v1::{PairingError, ShotDetectionMode, ShotDetectionModes};
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -178,12 +178,12 @@ pub(crate) enum DeviceTaskMessage {
         value: u8,
         reply: Reply<()>,
     },
-    /// Whether smart shot detection is on. `None` from firmware without it.
-    GetSmartShots {
-        reply: Reply<Option<bool>>,
+    /// The shot detection modes of the tracker, and the one it uses.
+    GetShotDetectionModes {
+        reply: Reply<ShotDetectionModes>,
     },
-    SetSmartShots {
-        on: bool,
+    SetShotDetectionMode {
+        mode: ShotDetectionMode,
         reply: Reply<()>,
     },
     /// Persist the current settings to the device's flash.
@@ -272,8 +272,8 @@ impl DeviceTaskMessage {
             | Self::WriteRegister { .. }
             | Self::ReadConfig { .. }
             | Self::WriteConfig { .. }
-            | Self::GetSmartShots { .. }
-            | Self::SetSmartShots { .. }
+            | Self::GetShotDetectionModes { .. }
+            | Self::SetShotDetectionMode { .. }
             | Self::FlashSettings { .. } => ImageConflict::NeedsSettings,
             Self::OtaExchange { .. }
             | Self::WriteOtaObject { .. }
@@ -312,12 +312,12 @@ impl DeviceTaskMessage {
             Self::ReadRegister { reply, .. } | Self::ReadConfig { reply, .. } => {
                 let _ = reply.send(Err(reason.into()));
             }
-            Self::GetSmartShots { reply } => {
+            Self::GetShotDetectionModes { reply } => {
                 let _ = reply.send(Err(reason.into()));
             }
             Self::WriteRegister { reply, .. }
             | Self::WriteConfig { reply, .. }
-            | Self::SetSmartShots { reply, .. }
+            | Self::SetShotDetectionMode { reply, .. }
             | Self::FlashSettings { reply } => {
                 let _ = reply.send(Err(reason.into()));
             }

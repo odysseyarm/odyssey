@@ -4,7 +4,8 @@ use odyssey_protocol_macros::protocol_type;
 
 use super::{
     BondRecord, BondRef, BondSlot, ConfigId, ConfigValue, Error, Hello, HostHello, OtaRequest,
-    OtaStatus, PairingResult, PairingStart, PropId, Stream, StreamAction, Vendor,
+    OtaStatus, PairingResult, PairingStart, PropId, ShotDetectionMode, ShotDetectionModes, Stream,
+    StreamAction, Vendor,
 };
 use crate::control::MAX_BONDS;
 use crate::image::{ImageChunk, ImageCommand, ImageObject, ImageStatus};
@@ -142,12 +143,13 @@ pub enum Request {
     /// Exposure must fit the configured frame rate and sensor readout timing; invalid exposure
     /// or gain returns [`Error::InvalidArgument`].
     SetTrackingExposure(TrackingExposure),
-    /// Reads whether smart shot detection is on. Answered with [`Response::SmartShots`].
-    GetSmartShots,
-    /// Turns smart shot detection on or off. It is off by default. While it is on, the tracker
-    /// doesn't use [`ConfigValue::ImpactThreshold`] and [`ConfigValue::SuppressMs`]. Answered with
-    /// [`Response::Ok`]. The value is not saved until [`Request::FlashSettings`].
-    SetSmartShots(bool),
+    /// Reads the shot detection modes of the tracker. Answered with
+    /// [`Response::ShotDetectionModes`].
+    GetShotDetectionModes,
+    /// Chooses the shot detection mode. Answered with [`Response::Ok`], or
+    /// [`Error::InvalidArgument`] if the tracker does not have it. The choice is not saved until
+    /// [`Request::FlashSettings`].
+    SetShotDetectionMode(ShotDetectionMode),
 }
 
 /// Property value answering [`Request::ReadProp`]. Variants follow [`PropId`].
@@ -198,8 +200,8 @@ pub enum Response {
     NrfDfu(crate::ota::nrf_dfu::Reply),
     /// Answers [`Request::GetAutoExposure`].
     AutoExposure(bool),
-    /// Answers [`Request::GetSmartShots`].
-    SmartShots(bool),
+    /// Answers [`Request::GetShotDetectionModes`].
+    ShotDetectionModes(ShotDetectionModes),
 }
 
 /// Message from a unit to the host: every response, event, and report on either channel.

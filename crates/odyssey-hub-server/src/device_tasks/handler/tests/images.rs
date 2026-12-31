@@ -1,7 +1,7 @@
 //! Camera pictures, and the reports before and after them.
 
 use odyssey_protocol::image::{IMAGE_LEASE_RENEW_INTERVAL_MS, ImageCommand};
-use odyssey_protocol::v1::{Request, UnitMsg};
+use odyssey_protocol::v1::{Request, ShotDetectionMode, UnitMsg};
 use tokio::sync::oneshot;
 use tokio::time::Duration;
 
@@ -125,11 +125,14 @@ async fn sensor_settings_are_refused_until_an_older_tracker_reboots_after_images
             value: 1,
             reply,
         },
-        |reply| DeviceTaskMessage::SetSmartShots { on: true, reply },
+        |reply| DeviceTaskMessage::SetShotDetectionMode {
+            mode: ShotDetectionMode::Smart,
+            reply,
+        },
         |reply| DeviceTaskMessage::FlashSettings { reply },
     ];
     let refused = harness
-        .ask(|reply| DeviceTaskMessage::GetSmartShots { reply })
+        .ask(|reply| DeviceTaskMessage::GetShotDetectionModes { reply })
         .await
         .expect_err("refused");
     assert!(refused.to_string().contains("reboot"), "{refused}");

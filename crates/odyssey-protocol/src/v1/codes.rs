@@ -1,5 +1,5 @@
 //! Numeric codes that travel as varint `u16` values: device kinds, errors, property and
-//! configuration ids, transport modes, pairing errors, and stream controls.
+//! configuration ids, transport modes, pairing errors, stream controls, and shot detection.
 
 code_enums! {
     /// Kind of device that sends a [`Hello`](super::Hello).
@@ -86,5 +86,20 @@ code_enums! {
         Disable = 1,
         /// Disables every stream. The update's `stream` is ignored.
         DisableAll = 2,
+    }
+
+    /// How a tracker decides what a shot is.
+    ///
+    /// A mode is what users choose, not the technique behind it. A better technique can replace the
+    /// one behind a mode. One that users can choose beside the others is a new mode.
+    ///
+    /// Since: Unreleased.
+    ShotDetectionMode {
+        /// An impact above [`ConfigId::ImpactThreshold`] is a shot, unless it comes within
+        /// [`ConfigId::SuppressMs`] of the last one.
+        Threshold = 0,
+        /// The tracker tells shots from other motion itself. It does not use the two values of
+        /// `Threshold`.
+        Smart = 1,
     }
 }

@@ -19,6 +19,7 @@ Affects trackers, apps and dongles. See docs/development/protocol.md
   codes of PairingError: 0 Timeout, 1 Cancelled, 3 BondsFull
   codes of Stream: 0 Markers, 1 Imu, 2 Impact, 3 Battery, 4 Spots
   codes of StreamAction: 0 Enable, 1 Disable, 2 DisableAll
+  codes of ShotDetectionMode: 0 Threshold, 1 Smart
   a request and its answers
     takes Request { id: 1, body: CancelPairing } = [079033526bbd0100]
     answers Response { id: 1, key: [51, 82, 107, 189], result: Ok(Ok) } = [079033526bbd0100]
@@ -129,11 +130,11 @@ Affects trackers, apps and dongles. See docs/development/protocol.md
   odyssey/Request/SetTrackingExposure, key c8a31c76
     takes TrackingExposure { exposure: 1, gain: 2 } = [0102]
     answers () = []
-  odyssey/Request/GetSmartShots, key c7859ff3
+  odyssey/Request/GetShotDetectionModes, key 32074d36
     takes () = []
-    answers true = [01]
-  odyssey/Request/SetSmartShots, key 1e2911cf
-    takes true = [01]
+    answers ShotDetectionModes { selected: Smart, available: List([Unknown(2), Unknown(3)]) } = [01020203], available up to 8
+  odyssey/Request/SetShotDetectionMode, key 577a0434
+    takes Smart = [01]
     answers () = []
   odyssey/UnitMsg/PairingResult, key 68364ef0
     sends PairingResult { result: Ok(BondedDevice { addr: [1, 2, 3, 4, 5, 6], name: DeviceName("ab") }) } = [0006010203040506026162], name up to 32

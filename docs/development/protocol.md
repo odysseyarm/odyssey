@@ -86,18 +86,27 @@ controller uses brightness as a guard rather than an absolute measurement.
 It leaves a margin inside the detection bounds to avoid frequent changes.
 An exposure write briefly pauses object reports while the sensor enters Idle.
 
-`GetSmartShots` and `SetSmartShots` read and change smart shot detection. It is
-off by default. While it is on, the tracker decides itself what a shot is, and
-`ImpactThreshold` and `SuppressMs` have no effect. An `ImpactReport` then arrives
-a little later, but its timestamp is still the time of the shot. Firmware
-without these commands answers `Error::Unsupported`. `FlashSettings` saves the
-choice across restarts.
-
 The hub's brightness hint estimates relative light at the tracker from the
 calibrated marker power and distance. It can suggest a jump when the next
 pattern is out of band, but it does not replace live feedback. No recording
 is required. The controller cannot recover markers outside the sensor's
 exposure range or distinguish a fully obscured pattern from an empty frame.
+
+`GetShotDetectionModes` returns every shot detection mode that the tracker has,
+and the one it uses. `SetShotDetectionMode` chooses one, and `FlashSettings`
+saves the choice across restarts. In `Threshold`, the default, an impact above
+`ImpactThreshold` is a shot, unless it comes within `SuppressMs` of the last
+one. In `Smart`, the tracker decides itself, and those two values have no
+effect. An `ImpactReport` then arrives a little later, but its timestamp is
+still the time of the shot. Firmware without these commands answers
+`Error::Unsupported` and has only the threshold.
+
+A mode is what users choose, not the technique behind it. To replace the
+technique behind `Smart`, keep its code: hosts and saved choices then go on
+working. To let users choose a new technique beside it, add a mode. Trackers can
+differ in the modes they have, and an older host shows only those it knows.
+Detection that runs on the computer needs no mode here. The host turns the
+`Impact` stream off and uses the motion samples, which arrive at the full rate.
 
 A request and its reply carry a 2-byte request ID as the sequence number. The
 request ID is never 0. An event is a postcard-rpc topic. It carries the key of
