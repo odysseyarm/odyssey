@@ -44,10 +44,23 @@ impl Curtain {
         !self.closed
     }
 
+    /// Whether the graphics card has drawn everything at least once.
+    pub(crate) const fn is_settled(&self) -> bool {
+        self.quiet >= QUIET
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settled() -> Self {
+        Self {
+            quiet: QUIET,
+            ..default()
+        }
+    }
+
     fn advance(&mut self, compiling: bool, seconds: f32) {
         self.seconds += seconds;
         self.quiet = if compiling { 0 } else { self.quiet + 1 };
-        if self.quiet >= QUIET || self.seconds >= LONGEST {
+        if self.is_settled() || self.seconds >= LONGEST {
             self.closed = false;
         }
     }

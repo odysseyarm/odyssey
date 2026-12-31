@@ -10,6 +10,7 @@ use bevy::prelude::*;
 
 use super::paint;
 use super::rules::{PAPER, Place, YARD};
+use crate::curtain::Curtain;
 use crate::game::Screen;
 
 /// The lagoon stays loaded, so the ranges are drawn on a layer of their own.
@@ -305,22 +306,25 @@ fn ground(x: f32, z: f32, field: bool) -> f32 {
 }
 
 /// A sheet that follows the ground, raised by `lift`. `at` maps a grid from -1 to 1 to a place on
-/// the ground, and `cover` gives a tint there.
+/// the ground, and `cover` gives a tint there. A cell with these corners is left out if it does not
+/// `show`.
 fn terrain(
     field: bool,
     cells: u32,
     lift: impl Fn(Vec2) -> f32,
     at: impl Fn(Vec2) -> Vec2,
     cover: impl Fn(Vec2) -> [f32; 4],
+    show: impl Fn([Vec2; 4]) -> bool,
 ) -> Mesh {
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut uvs = Vec::new();
     let mut colors = Vec::new();
+    let corner =
+        |row: u32, column: u32| at(Vec2::new(column as f32, row as f32) / cells as f32 * 2.0 - 1.0);
     for row in 0..=cells {
         for column in 0..=cells {
-            let grid = Vec2::new(column as f32, row as f32) / cells as f32 * 2.0 - 1.0;
-            let spot = at(grid);
+            let spot = corner(row, column);
             let height = |x: f32, z: f32| ground(spot.x + x, spot.y + z, field);
             positions.push([spot.x, height(0.0, 0.0) + lift(spot), spot.y]);
             let slope = Vec3::new(
@@ -336,6 +340,10 @@ fn terrain(
     let mut indices = Vec::new();
     for row in 0..cells {
         for column in 0..cells {
+            let corners = [(0, 0), (0, 1), (1, 0), (1, 1)];
+            if !show(corners.map(|(down, right)| corner(row + down, column + right))) {
+                continue;
+            }
             let a = row * (cells + 1) + column;
             let (b, c) = (a + 1, a + cells + 1);
             indices.extend([a, c, b, b, c, c + 1]);
@@ -471,6 +479,7 @@ fn outdoor(b: &mut Builder, sheet: Option<&Skin>, look: &mut Look) {
                     let shade = 0.86 + 0.16 * rolling(spot.x * 2.3, spot.y * 2.3);
                     [shade, shade, shade * 0.94, 1.0]
                 },
+                |_| true,
             )
         });
         let patch = scope.spawn(|| {
@@ -488,6 +497,7 @@ fn outdoor(b: &mut Builder, sheet: Option<&Skin>, look: &mut Look) {
                 },
                 |grid| Vec2::new(grid.x * 17.5, -13.5 + grid.y * 18.5),
                 worn,
+                |corners| corners.into_iter().any(|corner| worn(corner)[3] > 0.0),
             )
         });
         let read = |jpeg: &'static [u8], color| scope.spawn(move || paint::photograph(jpeg, color));
@@ -533,7 +543,8 @@ fn outdoor(b: &mut Builder, sheet: Option<&Skin>, look: &mut Look) {
     let grass = b.photographed(grass, Color::srgb(0.86, 0.95, 0.72));
     let grass = b.skin(grass);
     let meadow = b.meshes.add(meadow);
-    b.part(meadow, &grass, Transform::default());
+    b.part(meadow, &grass, Transform::default())
+        .insert(NotShadowCaster);
 
     let dirt = b.photographed(dirt, Color::srgb(1.0, 0.93, 0.82));
     let dirt = b.skin(StandardMaterial {
@@ -929,9 +940,52 @@ pub(crate) fn light(
     ));
 }
 
+/// Stops working out the light of the sky once it is known. Bevy does it again for every frame, for
+/// skies that change, and it takes longer than drawing the range.
+pub(super) fn keep_light_of_sky(
+    mut commands: Commands,
+    curtain: Res<Curtain>,
+    camera: Single<
+        Entity,
+        (
+            With<GeneratedEnvironmentMapLight>,
+            With<EnvironmentMapLight>,
+        ),
+    >,
+) {
+    if curtain.is_settled() {
+        let mut camera = commands.entity(*camera);
+        camera.remove::<GeneratedEnvironmentMapLight>();
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce as _;
+
     use super::*;
+
+    #[test]
+    fn the_light_of_the_sky_stays_when_it_is_no_longer_worked_out() {
+        let mut world = World::new();
+        world.init_resource::<Curtain>();
+        let camera = world.spawn((
+            GeneratedEnvironmentMapLight::default(),
+            EnvironmentMapLight::default(),
+        ));
+        let camera = camera.id();
+        let works = |world: &World| {
+            world
+                .entity(camera)
+                .contains::<GeneratedEnvironmentMapLight>()
+        };
+        world.run_system_once(keep_light_of_sky).unwrap();
+        assert!(works(&world), "nothing has been drawn yet");
+        world.insert_resource(Curtain::settled());
+        world.run_system_once(keep_light_of_sky).unwrap();
+        assert!(!works(&world));
+        assert!(world.entity(camera).contains::<EnvironmentMapLight>());
+    }
 
     #[test]
     fn steel_targets_stand_on_flat_ground_in_front_of_the_backstop() {

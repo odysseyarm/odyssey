@@ -6,6 +6,7 @@ use odyssey_common::ScreenId;
 
 use crate::absence::wait_for_players;
 use crate::dungeon::{Run, Site};
+use crate::graphics::Level;
 use crate::players::{Hub, ReadInput, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
@@ -24,6 +25,7 @@ pub(crate) enum Screen {
     Games,
     Connection,
     Settings,
+    Graphics,
     Playing,
     Range,
     /// Asks which shells the shotgun game uses.
@@ -47,6 +49,7 @@ impl Screen {
             Self::Games
             | Self::Connection
             | Self::Settings
+            | Self::Graphics
             | Self::Playing
             | Self::Results
             | Self::Quit
@@ -60,6 +63,7 @@ impl Screen {
             | Self::Games
             | Self::Connection
             | Self::Settings
+            | Self::Graphics
             | Self::Loads
             | Self::Results
             | Self::Quit
@@ -224,7 +228,7 @@ fn start(
 
 fn rules(hub: &Hub, settings: &Settings, supported: Supported) -> Rules {
     Rules {
-        reflections: supported.0 && settings.ray_tracing,
+        reflections: supported.0 && settings.graphics().ray_tracing > Level::Off,
         leaning: hub.view(settings) != View::Still,
     }
 }

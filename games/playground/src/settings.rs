@@ -7,6 +7,8 @@ use bevy::prelude::{ResMut, Resource};
 use odyssey_common::ScreenId;
 use serde::{Deserialize, Serialize};
 
+use crate::graphics::{AntiAliasing, Graphics, Level, Quality, Resolution};
+
 const APP: AppInfo = AppInfo {
     name: "odyssey-playground",
     author: "odysseyarm",
@@ -15,9 +17,13 @@ const APP: AppInfo = AppInfo {
 #[derive(Resource, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Settings {
-    pub(crate) ray_tracing: bool,
-    /// Rays per pixel: 1, 2 or 4.
-    pub(crate) samples: u32,
+    /// `None` until the first start has seen the graphics card.
+    pub(crate) graphics: Option<Graphics>,
+    pub(crate) vertical_sync: bool,
+    /// Frames per second, or 0 for no limit.
+    pub(crate) frame_limit: u32,
+    /// Shows how many frames the game draws in a second.
+    pub(crate) frame_rate: bool,
     /// Percentage of the player's movement the view follows.
     pub(crate) window_effect: u32,
     /// Centimeters from the tracker back to the player's eyes.
@@ -38,8 +44,10 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            ray_tracing: true,
-            samples: 2,
+            graphics: None,
+            vertical_sync: true,
+            frame_limit: 0,
+            frame_rate: false,
             window_effect: 100,
             eye_distance: 60,
             volume: 70,
@@ -55,43 +63,69 @@ impl Default for Settings {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Setting {
+    Quality,
+    Resolution,
+    AntiAliasing,
+    Shadows,
+    AmbientOcclusion,
+    Bloom,
     RayTracing,
-    Detail,
+    Fullscreen,
+    VerticalSync,
+    FrameLimit,
+    FrameRate,
     WindowEffect,
     EyeDistance,
     Volume,
     Music,
     Crosshairs,
     ReducedMotion,
-    Fullscreen,
     MousePlayer,
 }
 
 impl Setting {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const GRAPHICS: [Self; 11] = [
+        Self::Quality,
+        Self::Resolution,
+        Self::AntiAliasing,
+        Self::Shadows,
+        Self::AmbientOcclusion,
+        Self::Bloom,
         Self::RayTracing,
-        Self::Detail,
+        Self::Fullscreen,
+        Self::VerticalSync,
+        Self::FrameLimit,
+        Self::FrameRate,
+    ];
+    pub(crate) const GAME: [Self; 7] = [
         Self::WindowEffect,
         Self::EyeDistance,
         Self::Volume,
         Self::Music,
         Self::Crosshairs,
         Self::ReducedMotion,
-        Self::Fullscreen,
         Self::MousePlayer,
     ];
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
+            Self::Quality => "Graphics quality",
+            Self::Resolution => "Resolution",
+            Self::AntiAliasing => "Anti-aliasing",
+            Self::Shadows => "Shadows",
+            Self::AmbientOcclusion => "Ambient occlusion",
+            Self::Bloom => "Bloom",
             Self::RayTracing => "Ray tracing",
-            Self::Detail => "Detail",
+            Self::Fullscreen => "Full screen",
+            Self::VerticalSync => "V-Sync",
+            Self::FrameLimit => "Frame rate limit",
+            Self::FrameRate => "Show frame rate",
             Self::WindowEffect => "ParaLXR",
             Self::EyeDistance => "ATS to eyes",
             Self::Volume => "Volume",
             Self::Music => "Music",
             Self::Crosshairs => "Crosshairs",
             Self::ReducedMotion => "Reduce motion",
-            Self::Fullscreen => "Full screen",
             Self::MousePlayer => "Mouse joins as a player",
         }
     }
@@ -127,6 +161,15 @@ impl Settings {
         self.save();
     }
 
+    pub(crate) fn choose_graphics(&mut self, graphics: Graphics) {
+        self.graphics = Some(graphics);
+        self.save();
+    }
+
+    pub(crate) fn graphics(&self) -> Graphics {
+        self.graphics.unwrap_or(const { Quality::High.graphics() })
+    }
+
     /// The volume, from 0 to 1.
     pub(crate) fn loudness(&self) -> f32 {
         self.volume as f32 / 100.0
@@ -134,14 +177,28 @@ impl Settings {
 
     pub(crate) fn value(&self, setting: Setting) -> String {
         let on = |value: bool| if value { "On" } else { "Off" }.to_owned();
+        let graphics = self.graphics();
         match setting {
-            Setting::RayTracing => on(self.ray_tracing),
-            Setting::Detail => match self.samples {
-                1 => "Low",
-                2 => "Medium",
-                _ => "High",
+            Setting::Quality => graphics
+                .quality()
+                .map_or("Custom", Quality::label)
+                .to_owned(),
+            Setting::Resolution => graphics.resolution.label(),
+            Setting::AntiAliasing => match graphics.anti_aliasing {
+                AntiAliasing::Off => "Off",
+                AntiAliasing::Fxaa => "FXAA",
+                AntiAliasing::Smaa => "SMAA",
             }
             .to_owned(),
+            Setting::Shadows => graphics.shadows.label().to_owned(),
+            Setting::AmbientOcclusion => graphics.ambient_occlusion.label().to_owned(),
+            Setting::Bloom => on(graphics.bloom),
+            Setting::RayTracing => graphics.ray_tracing.label().to_owned(),
+            Setting::Fullscreen => on(self.fullscreen),
+            Setting::VerticalSync => on(self.vertical_sync),
+            Setting::FrameLimit if self.frame_limit == 0 => on(false),
+            Setting::FrameLimit => self.frame_limit.to_string(),
+            Setting::FrameRate => on(self.frame_rate),
             Setting::WindowEffect if self.window_effect == 0 => on(false),
             Setting::WindowEffect => format!("{}%", self.window_effect),
             Setting::EyeDistance => format!("{} cm", self.eye_distance),
@@ -150,7 +207,6 @@ impl Settings {
             Setting::Music => format!("{}%", self.music),
             Setting::Crosshairs => on(self.crosshairs),
             Setting::ReducedMotion => on(self.reduced_motion),
-            Setting::Fullscreen => on(self.fullscreen),
             Setting::MousePlayer => on(self.mouse_player),
         }
     }
@@ -166,27 +222,58 @@ impl Settings {
             .clamp(low, high)
         };
         let mut next = self.clone();
+        let mut graphics = self.graphics();
         match setting {
-            Setting::RayTracing => next.ray_tracing = up,
-            Setting::Detail => {
-                next.samples = if up {
-                    self.samples * 2
-                } else {
-                    self.samples / 2
-                }
-                .clamp(1, 4);
+            Setting::Quality => graphics = graphics.stepped(up)?,
+            Setting::Resolution => {
+                graphics.resolution = beside(&Resolution::ALL, graphics.resolution, up);
             }
+            Setting::AntiAliasing => {
+                use AntiAliasing::{Fxaa, Off, Smaa};
+                graphics.anti_aliasing = beside(&[Off, Fxaa, Smaa], graphics.anti_aliasing, up);
+            }
+            Setting::Shadows => graphics.shadows = beside(&LEVELS[1..], graphics.shadows, up),
+            Setting::AmbientOcclusion => {
+                graphics.ambient_occlusion = beside(&LEVELS, graphics.ambient_occlusion, up);
+            }
+            Setting::Bloom => graphics.bloom = up,
+            Setting::RayTracing => {
+                graphics.ray_tracing = beside(&LEVELS[..4], graphics.ray_tracing, up);
+            }
+            Setting::Fullscreen => next.fullscreen = up,
+            Setting::VerticalSync => next.vertical_sync = up,
+            Setting::FrameLimit => {
+                next.frame_limit = beside(&[30, 60, 120, 144, 240, 0], self.frame_limit, up);
+            }
+            Setting::FrameRate => next.frame_rate = up,
             Setting::WindowEffect => next.window_effect = step(self.window_effect, 25, 0, 100),
             Setting::EyeDistance => next.eye_distance = step(self.eye_distance, 5, 20, 100),
             Setting::Volume => next.volume = step(self.volume, 10, 0, 100),
             Setting::Music => next.music = step(self.music, 10, 0, 100),
             Setting::Crosshairs => next.crosshairs = up,
             Setting::ReducedMotion => next.reduced_motion = up,
-            Setting::Fullscreen => next.fullscreen = up,
             Setting::MousePlayer => next.mouse_player = up,
+        }
+        if graphics != self.graphics() {
+            next.graphics = Some(graphics);
         }
         (next != *self).then_some(next)
     }
+}
+
+const LEVELS: [Level; 5] = [
+    Level::Off,
+    Level::Low,
+    Level::Medium,
+    Level::High,
+    Level::Ultra,
+];
+
+/// The one after or before `now`, or `now` at the end of the list.
+fn beside<T: Copy + PartialEq>(all: &[T], now: T, up: bool) -> T {
+    let at = all.iter().position(|one| *one == now).unwrap_or(0);
+    let at = if up { at + 1 } else { at.saturating_sub(1) };
+    all.get(at).copied().unwrap_or(now)
 }
 
 /// Replaces the file by renaming a complete one over it, because two copies of the game may
@@ -211,7 +298,7 @@ mod tests {
 
     #[test]
     fn every_setting_stops_at_both_ends() {
-        for setting in Setting::ALL {
+        for setting in Setting::GRAPHICS.into_iter().chain(Setting::GAME) {
             for up in [true, false] {
                 let mut settings = Settings::default();
                 let mut steps = 0;

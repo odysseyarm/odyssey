@@ -382,6 +382,28 @@ impl Builder<'_> {
             .with_child(self.text(label, theme::BODY, color, true));
     }
 
+    /// Opens one of the pages that belong together.
+    fn tab(&mut self, parent: &mut ChildSpawnerCommands, label: &str, page: Screen, open: bool) {
+        let color = if open {
+            theme::ON_ACCENT
+        } else {
+            theme::FG_STRONG
+        };
+        parent
+            .spawn((
+                self.choice(Action::Open(page), false, open),
+                Node {
+                    height: vh(theme::STEPPER),
+                    padding: UiRect::horizontal(vh(3.0)),
+                    border: vh(0.3).all(),
+                    border_radius: BorderRadius::MAX,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+            ))
+            .with_child(self.text(label, theme::BODY, color, true));
+    }
+
     /// A small button for the controls of a range, with its key.
     fn control(
         &mut self,
@@ -621,7 +643,10 @@ fn rebuild(
             Screen::Title => title(root, &mut ui, &hub, &settings),
             Screen::Games => games(root, &mut ui, problem(&hub, &settings)),
             Screen::Connection => connection(root, &mut ui, &hub, &settings),
-            Screen::Settings => options(root, &mut ui, &settings, supported.0),
+            Screen::Settings => options(root, &mut ui, &settings, &Setting::GAME, supported.0),
+            Screen::Graphics => {
+                options(root, &mut ui, &settings, &Setting::GRAPHICS, supported.0);
+            }
             Screen::Playing if steady.is_some() => plates(root, &ui, &hub, &layout),
             Screen::Playing => hud(root, &ui, &hub, &layout.players),
             Screen::Range => range_controls(root, &mut ui, &hub, &layout),
@@ -1205,6 +1230,7 @@ fn options(
     root: &mut ChildSpawnerCommands,
     ui: &mut Builder,
     settings: &Settings,
+    list: &[Setting],
     supported: bool,
 ) {
     root.spawn(panel(Node {
@@ -1213,13 +1239,26 @@ fn options(
         ..column(2.0)
     }))
     .with_children(|page| {
-        page.spawn(ui.text("Settings", theme::TITLE, theme::FG_STRONG, true));
+        page.spawn(Node {
+            justify_content: JustifyContent::SpaceBetween,
+            ..row(2.0)
+        })
+        .with_children(|top| {
+            top.spawn(ui.text("Settings", theme::TITLE, theme::FG_STRONG, true));
+            top.spawn(row(1.5)).with_children(|pages| {
+                let graphics = *list == Setting::GRAPHICS;
+                ui.tab(pages, "Game", Screen::Settings, !graphics);
+                ui.tab(pages, "Graphics", Screen::Graphics, graphics);
+            });
+        });
         page.spawn(Node {
             column_gap: vw(6.0),
+            flex_grow: 1.0,
+            margin: UiRect::top(vh(2.0)),
             ..default()
         })
         .with_children(|columns| {
-            for half in Setting::ALL.chunks(Setting::ALL.len().div_ceil(2)) {
+            for half in list.chunks(list.len().div_ceil(2)) {
                 columns
                     .spawn(Node {
                         flex_grow: 1.0,

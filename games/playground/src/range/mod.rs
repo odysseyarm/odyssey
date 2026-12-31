@@ -92,6 +92,7 @@ impl Plugin for RangePlugin {
             .insert_resource(SteelRange::new(1, 0))
             .add_systems(OnEnter(Screen::Range), enter)
             .add_systems(OnExit(Screen::Range), leave)
+            .add_systems(Update, world::keep_light_of_sky)
             .add_systems(
                 Update,
                 (
