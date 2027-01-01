@@ -20,7 +20,7 @@ import { makeSteps, PLACES } from './steps.js';
 const LOCAL = location.protocol === 'http:';
 const TITLE = 'Take three photos of the screen';
 const PHOTO_INTRO = 'Fit the whole screen and all six markers in each photo. Hold the phone sideways, stand as close as that allows, and turn off the flash and the zoom.';
-const LIVE_INTRO = 'Hold the phone sideways and point the camera at the screen. The page takes a photo from the middle and from both sides by itself.';
+const LIVE_INTRO = 'Point the camera at the screen and hold the phone still. It takes a photo from the middle and from both sides by itself.';
 const ASKS = 'If the browser asks for motion and orientation, allow it, so that Odyssey knows whether the screen leans.';
 const STRAIGHT = 'Assuming the screen is straight, not leaning forward, back or to a side.';
 

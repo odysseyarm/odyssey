@@ -1,5 +1,6 @@
 // The live camera: leads to the three places and takes the photos by itself.
 import { find, outline, pause, quarters, shape } from './dom.js';
+import { makePace } from './pace.js';
 import { PLACES } from './steps.js';
 
 /** @typedef {import('./types').Place} Place */
@@ -26,6 +27,7 @@ export function makeCamera(phone, page) {
   const over = find(HTMLElement, '.over', section);
   const turn = find(SVGElement, '#turn', section);
   const words = find(HTMLElement, '#hint', section);
+  const button = find(HTMLButtonElement, '#shutter', section);
   const spots = PLACES.map(({ id, at: [cx, cy] }) => ({ id, spot: shape('circle', { class: 'place', cx, cy, r: 6 }) }));
   find(SVGSVGElement, '#map', section).append(...spots.map(({ spot }) => spot));
 
@@ -53,14 +55,20 @@ export function makeCamera(phone, page) {
   // The page doesn't turn with a phone whose rotation lock is on. The words then follow the
   // screen in the picture, as they do in a camera app.
   /** @param {import('./types').Look} look */
-  const face = ({ screen, size: [width, height], turn: wrong }) => {
+  const face = ({ screen, size: [width, height] }) => {
     if (screen) turns = quarters(screen);
     const across = turns % 2 !== 0;
     section.style.setProperty('--turns', String(turns));
     over.classList.toggle('across', across);
-    turn.toggleAttribute('hidden', !wrong);
     // A screen that is taller than wide needs the phone upright.
     turn.classList.toggle('back', (width > height) !== across);
+  };
+
+  // The ring around the shutter shows how soon the photo comes.
+  /** @param {number} still From 0 to 1. */
+  const ring = (still) => {
+    button.classList.toggle('soon', still > 0);
+    button.style.setProperty('--still', String(still));
   };
 
   // What the camera sees now, and how the phone is held for it.
@@ -80,6 +88,7 @@ export function makeCamera(phone, page) {
    * @param {Shot} [first]
    */
   const shots = async (end, first) => {
+    hint('Taking the photo. Hold still.');
     const all = [first ?? await grab()];
     while (!end.aborted && all.length < 3) {
       await pause(300);
@@ -108,33 +117,43 @@ export function makeCamera(phone, page) {
 
   /** @param {AbortSignal} end */
   const watch = async (end) => {
+    const pace = makePace();
+    ring(0);
     let first = true;
     while (!end.aborted) {
       if (page.isBusy() || document.hidden || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+        pace.restart();
+        ring(0);
         await pause(200);
         continue;
       }
-      let good = false;
+      let tried = false;
       try {
         const seen = await grab();
         const { look, picture } = await phone.look(seen.picture);
         if (end.aborted) return;
         toward = look.toward;
-        hint(look.hint);
+        const { asks, still } = pace.follow(look, performance.now());
+        hint(asks && look.turn ? look.turn : look.hint);
+        ring(still);
         face(look);
+        turn.toggleAttribute('hidden', !look.turn);
+        turn.classList.toggle('small', !asks);
         // The page turns ahead of the phone, once. Only Android can do it, in full screen.
         if (first && look.turn) turnPage(look.size);
         first = false;
         outline(marks, look, true);
         mark(look.toward);
         const place = look.take;
-        if (place && picture && !page.isBusy()) {
-          good = await page.whileBusy(async () => {
+        if (still === 1 && place && picture && !page.isBusy()) {
+          tried = true;
+          await page.whileBusy(async () => {
             const { problem, taken } = await phone.take(place, await shots(end, { ...seen, picture }));
             if (taken) await took(place, taken);
             else hint(problem);
-            return Boolean(taken);
           });
+          pace.restart();
+          ring(0);
         }
       } catch (error) {
         // Such as a picture from a camera that was just turned off.
@@ -145,7 +164,7 @@ export function makeCamera(phone, page) {
         return;
       }
       // Leaves time to read, and the phone some rest.
-      await pause(good ? 1000 : 60);
+      await pause(tried ? 1000 : 60);
     }
   };
 
@@ -201,7 +220,7 @@ export function makeCamera(phone, page) {
     }
   });
 
-  find(HTMLButtonElement, '#shutter', section).addEventListener('click', shutter);
+  button.addEventListener('click', shutter);
   find(HTMLButtonElement, '#close', section).addEventListener('click', () => section.close());
   // Also after Esc, and after Android's gesture to go back where the browser closes dialogs with it.
   section.addEventListener('close', () => {

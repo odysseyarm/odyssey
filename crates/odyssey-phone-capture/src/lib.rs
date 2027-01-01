@@ -83,12 +83,13 @@ const SCRIPTS: [(&str, &str); 5] =
     scripts!["chooser.js", "computer.js", "dom.js", "page.js", "steps.js"];
 
 /// The scripts for measuring on the phone.
-const PHONE_SCRIPTS: [(&str, &str); 7] = scripts![
+const PHONE_SCRIPTS: [(&str, &str); 8] = scripts![
     "camera.js",
     "kept.js",
     "link.js",
     "offline.js",
     "outbox.js",
+    "pace.js",
     "phone.js",
     "worker.js"
 ];

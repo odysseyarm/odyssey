@@ -57,6 +57,7 @@ html:has(#live[open]) { overflow: hidden; }
 .over.across { width: 100cqh; height: 100cqw; }
 #hint { padding: 6px 14px; font-weight: 600; line-height: 1.3; text-align: center; text-wrap: balance; background: #000a; border-radius: 12px; }
 #turn { position: absolute; inset: 0; margin: auto; width: min(40cqw, 40cqh, 200px); padding: 20px; background: #000a; border-radius: 50%; }
+#turn.small { inset: auto 0 8px; width: 56px; padding: 6px; }
 #turn rect { fill: none; stroke: var(--accent); stroke-width: 4; }
 #turn circle { fill: var(--accent); }
 #turn g { transform: rotate(-90deg); transform-origin: center; animation: turn 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
@@ -66,9 +67,16 @@ html:has(#live[open]) { overflow: hidden; }
 .bar { flex: none; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 20px; }
 #map { justify-self: end; width: 64px; height: 48px; transform: rotate(calc(var(--turns) * 90deg)); }
 #shutter {
-  width: 76px; height: 76px; padding: 5px; background: #fff content-box; border: 4px solid #fff; border-radius: 50%; cursor: pointer;
+  --still: 0;
+  position: relative; width: 76px; height: 76px; padding: 5px; background: #fff content-box; border: 4px solid #fff; border-radius: 50%; cursor: pointer;
   transition: padding 0.15s;
 }
+/* The ring fills while the phone is held still for the automatic photo. */
+#shutter svg { position: absolute; inset: -4px; transform: rotate(-90deg); }
+#shutter circle { fill: none; stroke: var(--accent); stroke-width: 6; stroke-dasharray: 1; stroke-dashoffset: calc(1 - var(--still)); }
+#shutter.soon { border-color: #fff4; }
+#shutter.soon circle { transition: stroke-dashoffset 0.25s linear; }
+#shutter:not(.soon) circle { stroke: none; }
 #shutter:active { padding: 9px; }
 #shutter:disabled { padding: 12px; border-color: var(--accent); cursor: default; }
 #close { justify-self: start; width: 48px; height: 48px; padding: 12px; color: inherit; background: var(--control); border: 0; border-radius: 50%; cursor: pointer; }
@@ -156,7 +164,7 @@ summary { padding: 8px 0; color: var(--accent-ink); font-weight: 600; cursor: po
     </div>
     <div class="bar">
       <button id="close" type="button" aria-label="Close the camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4 20 20M20 4 4 20"/></svg></button>
-      <button id="shutter" type="button" aria-label="Take photo now"></button>
+      <button id="shutter" type="button" aria-label="Take photo now"><svg viewBox="0 0 76 76" aria-hidden="true"><circle cx="38" cy="38" r="35" pathLength="1"/></svg></button>
       <svg id="map" viewBox="0 0 72 54" aria-hidden="true">
         <rect class="tv" x="16" y="4" width="40" height="5" rx="2"/>
         <path class="where" d="M6 34 Q36 62 66 34" stroke-dasharray="3 4"/>
