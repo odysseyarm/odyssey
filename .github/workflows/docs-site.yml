@@ -1,8 +1,7 @@
 name: Docs site
 
-# The website (odysseyarm/site) copies docs/ in when it builds
-# and lists the latest Odyssey Desktop release on its downloads page. This asks
-# it to rebuild whenever either changes, so neither waits for its daily build.
+# The website publishes the docs, the phone calibration page and Desktop releases.
+# Ask it to rebuild when they change rather than waiting for its daily build.
 #
 # Needs the SITE_DISPATCH_TOKEN secret: a fine-grained token with
 # "Contents: read and write" on odysseyarm/site (that is the
@@ -15,6 +14,10 @@ on:
       - master
     paths:
       - docs/**
+      - crates/odyssey-phone-capture/**
+      - crates/odyssey-autocalib/**
+      - crates/odyssey-common/**
+      - Cargo.toml
   workflow_call:
   workflow_dispatch:
 
