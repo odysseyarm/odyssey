@@ -17,12 +17,12 @@ use crate::components::wizard::{Icon, Tone, status_banner};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::attempt_button::save_attempt;
 use crate::views::calibrate::automatic::hints::{
-    LEAN_LABEL, circle_text, flatness_text, lean_text,
+    ASSUMED_STRAIGHT, LEAN_LABEL, circle_text, flatness_text, lean_text,
 };
 use crate::views::calibrate::automatic::kind::source_label;
 use crate::views::calibrate::automatic::quality::{Verdict, assess};
 use crate::views::calibrate::automatic::screens::screen_label;
-use crate::views::calibrate::automatic::ui::{act, details, fact, step_page};
+use crate::views::calibrate::automatic::ui::{act, amber_alert, details, fact, step_page};
 use crate::views::calibrate::automatic::wizard::{Found, Wizard};
 
 fn tone(verdict: Verdict) -> Tone {
@@ -215,6 +215,7 @@ pub(in crate::views::calibrate::automatic) fn review_step(
                 .into_any_element(),
         );
     }
+    content.extend((!outcome.gravity_aligned).then(|| amber_alert(p, ASSUMED_STRAIGHT)));
     content.extend(save_notices(p, state, review, cx));
 
     let mut facts: Vec<AnyElement> = quality

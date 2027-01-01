@@ -177,19 +177,33 @@ pub fn save_correction(
 ///
 /// Returns an I/O error when writing fails.
 pub fn save_history(screens_dir: &Path, correction: &Correction) -> io::Result<()> {
-    let id = correction.screen_id;
-    check_id(id)?;
-    let history = screens_dir.join(HISTORY_DIR);
-    let json = serde_json::to_string(correction).map_err(io::Error::other)?;
-    replace_file(
-        &history,
-        &history_file_name(id, correction.at_unix_ms),
-        &json,
-    )?;
-    for stale in corrections(screens_dir, id)?.iter().skip(HISTORY_KEEP) {
-        std::fs::remove_file(history.join(history_file_name(id, stale.at_unix_ms)))?;
+    write_history(screens_dir, correction)?;
+    for stale in corrections(screens_dir, correction.screen_id)?
+        .iter()
+        .skip(HISTORY_KEEP)
+    {
+        remove_history(screens_dir, stale)?;
     }
     Ok(())
+}
+
+/// Writes one history entry and leaves the others alone.
+fn write_history(screens_dir: &Path, correction: &Correction) -> io::Result<()> {
+    let id = correction.screen_id;
+    check_id(id)?;
+    let json = serde_json::to_string(correction).map_err(io::Error::other)?;
+    let name = history_file_name(id, correction.at_unix_ms);
+    replace_file(&screens_dir.join(HISTORY_DIR), &name, &json)?;
+    Ok(())
+}
+
+/// Removes one history entry. It may be gone already, because saving a correction drops old ones.
+fn remove_history(screens_dir: &Path, correction: &Correction) -> io::Result<()> {
+    let name = history_file_name(correction.screen_id, correction.at_unix_ms);
+    match std::fs::remove_file(screens_dir.join(HISTORY_DIR).join(name)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Screen `id`'s automatic corrections, newest first. Unreadable entries are skipped.
@@ -215,19 +229,18 @@ pub fn corrections(screens_dir: &Path, id: ScreenId) -> io::Result<Vec<Correctio
     Ok(found)
 }
 
-/// What [`restore`] replaced, for [`undo_restore`].
+/// What [`restore`] changed, for [`undo_restore`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Restored {
-    screen_id: ScreenId,
-    /// The calibration that was in use. `None` if it couldn't be read.
-    replaced: Option<ScreenCalibration<f32>>,
-    /// The corrections that were forgotten, newest first.
-    forgotten: Vec<Correction>,
+    /// The history entry whose calibration is in use again.
+    restored: Correction,
+    /// The entry of the calibration that was in use. `None` if it couldn't be read.
+    replaced: Option<Correction>,
 }
 
 impl Restored {
     pub const fn screen_id(&self) -> ScreenId {
-        self.screen_id
+        self.restored.screen_id
     }
 
     /// Whether [`undo_restore`] can bring back the calibration that was in use.
@@ -236,30 +249,35 @@ impl Restored {
     }
 }
 
-/// Puts back the calibration `correction` replaced, and forgets it and every newer
-/// correction of that screen, since those built on it.
+/// Uses the calibration in `correction` again. The one that was in use takes its place in the
+/// history, so no calibration is lost.
 ///
 /// # Errors
 ///
-/// Returns an I/O error when writing the calibration or removing history fails.
+/// Returns an I/O error when writing the calibration or changing the history fails.
 pub fn restore(screens_dir: &Path, correction: &Correction) -> io::Result<Restored> {
     let id = correction.screen_id;
-    let mut forgotten = corrections(screens_dir, id)?;
-    forgotten.retain(|c| c.at_unix_ms >= correction.at_unix_ms);
-    let replaced = load_calibration(screens_dir, id).ok();
-    save_calibration(screens_dir, id, &correction.previous)?;
-    let history = screens_dir.join(HISTORY_DIR);
-    for newer in &forgotten {
-        std::fs::remove_file(history.join(history_file_name(id, newer.at_unix_ms)))?;
+    let newest = corrections(screens_dir, id)?.first().map(|c| c.at_unix_ms);
+    let in_use = load_calibration(screens_dir, id).ok();
+    let replaced = in_use.map(|in_use| {
+        let mut replaced = Correction::recalibration(id, in_use);
+        // The time names the file, so it must not be the time of another entry.
+        replaced.at_unix_ms = replaced.at_unix_ms.max(newest.map_or(0, |at| at + 1));
+        replaced
+    });
+    // The history first, so a failure never leaves a calibration without a copy.
+    if let Some(replaced) = &replaced {
+        write_history(screens_dir, replaced)?;
     }
+    save_calibration(screens_dir, id, &correction.previous)?;
+    remove_history(screens_dir, correction)?;
     Ok(Restored {
-        screen_id: id,
+        restored: correction.clone(),
         replaced,
-        forgotten,
     })
 }
 
-/// Undoes [`restore`]: brings back the calibration it replaced and the corrections it forgot.
+/// Undoes [`restore`]: swaps the two calibrations back.
 ///
 /// # Errors
 ///
@@ -271,11 +289,26 @@ pub fn undo_restore(screens_dir: &Path, restored: &Restored) -> io::Result<()> {
             "the calibration in use before couldn't be read",
         )
     })?;
-    // The history first, so a failure never leaves a calibration without its earlier versions.
-    for correction in restored.forgotten.iter().rev() {
-        save_history(screens_dir, correction)?;
+    write_history(screens_dir, &restored.restored)?;
+    save_calibration(screens_dir, restored.screen_id(), &replaced.previous)?;
+    remove_history(screens_dir, replaced)
+}
+
+/// Undoes [`save_correction`]: puts back the calibration that `correction` replaced, and forgets it
+/// and every newer correction of that screen.
+///
+/// # Errors
+///
+/// Returns an I/O error when writing the calibration or removing history fails.
+pub fn undo_correction(screens_dir: &Path, correction: &Correction) -> io::Result<()> {
+    let id = correction.screen_id;
+    save_calibration(screens_dir, id, &correction.previous)?;
+    for newer in corrections(screens_dir, id)?
+        .iter()
+        .filter(|newer| newer.at_unix_ms >= correction.at_unix_ms)
+    {
+        remove_history(screens_dir, newer)?;
     }
-    save_calibration(screens_dir, restored.screen_id, replaced)?;
     Ok(())
 }
 
@@ -426,17 +459,70 @@ mod tests {
 
         let restored = restore(screens, &kept[2]).unwrap();
         assert_eq!(load_calibration(screens, id(1)).unwrap(), kept[2].previous);
+        let after = corrections(screens, id(1)).unwrap();
+        assert_eq!(after[0].previous, current, "the one in use is kept");
         assert_eq!(
-            corrections(screens, id(1))
-                .unwrap()
-                .iter()
-                .map(|c| c.at_unix_ms)
-                .collect::<Vec<_>>(),
-            [4, 3]
+            after[1..].iter().map(|c| c.at_unix_ms).collect::<Vec<_>>(),
+            [7, 6, 4, 3],
+            "the newer ones stay"
         );
 
         undo_restore(screens, &restored).unwrap();
         assert_eq!(load_calibration(screens, id(1)).unwrap(), current);
         assert_eq!(corrections(screens, id(1)).unwrap(), kept);
+
+        undo_correction(screens, &kept[2]).unwrap();
+        assert_eq!(load_calibration(screens, id(1)).unwrap(), kept[2].previous);
+        assert_eq!(corrections(screens, id(1)).unwrap(), kept[3..]);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn restoring_and_undoing_in_any_order_loses_no_calibration(
+            entries in 1..=HISTORY_KEEP,
+            steps in proptest::collection::vec((0..HISTORY_KEEP, proptest::bool::ANY), 1..8),
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let screens = dir.path();
+            let numbered = |number: usize| {
+                let mut calibration = sample();
+                calibration.object_points[4].x += number as f32 * 0.01;
+                calibration
+            };
+            save_calibration(screens, id(1), &numbered(0)).unwrap();
+            for at in 1..=entries {
+                let correction = Correction {
+                    screen_id: id(1),
+                    at_unix_ms: at as u64,
+                    moved: Vec::new(),
+                    previous: numbered(at - 1),
+                };
+                save_correction(screens, &numbered(at), &correction).unwrap();
+            }
+            let all = || {
+                let mut xs: Vec<f32> = corrections(screens, id(1))
+                    .unwrap()
+                    .iter()
+                    .map(|c| c.previous.object_points[4].x)
+                    .collect();
+                xs.push(load_calibration(screens, id(1)).unwrap().object_points[4].x);
+                xs.sort_by(f32::total_cmp);
+                xs
+            };
+            let before = all();
+            for (pick, undo) in steps {
+                let history = corrections(screens, id(1)).unwrap();
+                let picked = &history[pick % history.len()];
+                let restored = restore(screens, picked).unwrap();
+                let in_use = load_calibration(screens, id(1)).unwrap();
+                proptest::prop_assert_eq!(&in_use, &picked.previous);
+                proptest::prop_assert_eq!(all(), before.clone());
+                if undo {
+                    undo_restore(screens, &restored).unwrap();
+                    proptest::prop_assert_eq!(corrections(screens, id(1)).unwrap(), history);
+                    proptest::prop_assert_eq!(all(), before.clone());
+                }
+            }
+        }
     }
 }

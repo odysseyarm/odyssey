@@ -52,7 +52,10 @@ fn marker_numbers(correction: &Correction) -> Vec<String> {
 pub(crate) fn history_summary(history: &[Correction]) -> String {
     match history.first() {
         Some(newest) if newest.is_recalibration() => {
-            format!("Recalibrated on {}", date_label(newest.at_unix_ms, &Local))
+            format!(
+                "Calibration replaced on {}",
+                date_label(newest.at_unix_ms, &Local)
+            )
         }
         Some(newest) => format!(
             "Updated automatically on {}",

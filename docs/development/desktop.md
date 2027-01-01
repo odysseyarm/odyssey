@@ -67,7 +67,7 @@ The page is plain JavaScript in `src/web`, with types in comments that TypeScrip
 - When another light looks like a marker, the page asks the person to choose the six markers. They can also correct a finished result that way. When there are only six lights but one is doubtful, it only asks whether these are the markers. It doesn't ask when one of them has another color than the rest, because that light can't be a marker.
 - The hub lights the markers while the photos are taken and until the calibration is saved.
 
-A depth camera measures from the middle, the left and the right too. Its depth only gives the screen's plane and the size, because depth is noisier than a screen's waves are high. From one spot, a marker 1 cm in front of the picture looks like one a little to the side, and the aim is then about 5 mm off for someone who stands to the side. Several spots show where each marker and each dot is.
+A depth camera measures from the middle, the left and the right too. Its depth only gives the screen's plane and the size, because depth is noisier than a screen's waves are high. From one spot, a marker 1 cm in front of the picture looks like one a little to the side, and the aim is then about 5 mm off for someone who stands to the side. Several spots show where each marker and each dot is. The camera's motion sensor tells which way is down. Without it, or when the spots contradict each other, the screen counts as upright here too, and the review says so.
 
 - `odyssey_autocalib::session` measures one spot at a time and keeps the finished ones (`keep_spot`), which can go on to another camera session. Each new spot is checked against the earlier ones, so only a bad one has to be measured again.
 - The `spots` module puts them together. It uses the same fit as the photos (`views`), with a lens that is known and markers that the infrared camera sees. The `surface` module turns the dots into the shape for both.
@@ -129,7 +129,7 @@ The hub saves all of this in its UI state as `named_screen_groups`. Two kinds of
 The style guide's [Undo and confirm](../design/README.md#undo-and-confirm) section says when to offer **Undo** and when to ask first. What each **Undo** needs is kept until the next change of the same kind:
 
 - **Moved trackers, and grouped, renamed or separated screens:** the hub keeps where every screen and tracker was before the last such change (`ScreenGroupStore::undo`). It refuses to undo when a screen or tracker moved since.
-- **Restored calibration:** `session::restore` returns the calibration and the history entries it replaced, and `session::undo_restore` writes them back.
+- **Restored calibration:** `session::restore` swaps the calibration in use with one from the history, so none is lost. `session::undo_restore` swaps them back.
 - **Replaced calibration:** calibration adds the old one to the history before it saves. **Undo** restores it, puts back which screen each display had, and returns to the result, which isn't saved any more.
 - **Zero:** the hub keeps the zero that the last reset or removal replaced until the tracker is zeroed again, even if the tracker disconnects in between (`UndoZeroChange`).
 

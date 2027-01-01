@@ -116,7 +116,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Recalibrating a screen with high-power markers starts with **High power** selected instead of **Low power**.
 - Devices shows the battery level of ATS Lite trackers again.
 - When a tracker sees a screen's markers but doesn't track, the log records the marker positions and the tracker's tilt, so the cause can be found from the log alone.
-- Calibration history shows for every calibrated screen, and calibrating again keeps the calibration it replaces there, so you can restore it. The history says Recalibrated for those entries.
+- Calibration history shows for every calibrated screen, and calibrating again keeps the calibration it replaces there, so you can restore it. The history says **Calibration replaced** for those entries.
 - Exposure and gain are sliders on Screens and in a tracker's settings.
 - Tracker settings no longer read the exposure every half second, which paused the tracker's data and made Zero tracker stutter.
 - Desktop waits longer between attempts to reach a marker board or accessory that is switched off, so the attempts take less radio time from your trackers. An accessory paired with an Odyssey dongle connects as soon as you switch it on.
@@ -220,6 +220,8 @@ This file records user-visible changes in each release. The format follows [Keep
 - Calibration messages name the question "Which display?" instead of a step number, which was wrong.
 - Selecting **Measure** right after moving **Marker brightness** measures with the brightness on the slider. Before, the camera could still use the one before it.
 - An automatic correction no longer replaces a calibration that you save or restore at the same moment.
+- When you restore an earlier calibration, the one you had stays in **Calibration history**, and so do the others. If the earlier one no longer fits your markers, you can go back. Before, restoring removed the newer ones, and after you left the page there was no way back.
+- A depth camera that can't tell which way is down no longer makes the screen lean in its calibration. If such a camera looked up or down at the screen by more than about 11 degrees, trackers didn't start tracking. Odyssey now takes the screen for straight and says so in the result. Calibrate again if tracking doesn't start with an older calibration from a depth camera.
 - If you leave Setup while the camera software downloads and come back, Setup shows the download instead of offering to start a second one.
 - A change to one accessory no longer undoes a change that another app makes to the accessories at the same moment. When an app made with SDK 0.3.0 changed an accessory, shot sensors paired with a dongle also stopped working, because Odyssey then looked for them with this computer's Bluetooth.
 - While one accessory pairs, you can change the others.

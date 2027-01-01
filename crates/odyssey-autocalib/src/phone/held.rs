@@ -4,7 +4,7 @@ use nalgebra::{Rotation3, UnitQuaternion, Vector3};
 
 /// The most a screen may lean, in degrees. Beyond this, something is wrong with the readings.
 const MAX_LEAN_DEG: f64 = 30.0;
-/// The most a photo's direction may be from what all of them say together, in degrees. A motion
+/// The most one measured direction may be from what all of them say together, in degrees. A motion
 /// sensor is good to a degree or two.
 const MAX_MISS_DEG: f64 = 5.0;
 
@@ -48,6 +48,12 @@ pub(super) fn down(photos: impl Iterator<Item = (Rotation3<f64>, Held)>) -> Opti
                 .expect("there are four turns")
         })
         .collect();
+    agreed(&downs)
+}
+
+/// What several measurements of which way is down say together, each in the screen's frame. `None`
+/// without any, when they contradict each other, or when no screen hangs like that.
+pub(crate) fn agreed(downs: &[Vector3<f64>]) -> Option<Vector3<f64>> {
     let together = downs.iter().sum::<Vector3<f64>>().try_normalize(1e-6)?;
     // Comparisons with NaN are false, so a reading that is not a number fails too.
     let alike = |down| together.angle(down) <= MAX_MISS_DEG.to_radians();

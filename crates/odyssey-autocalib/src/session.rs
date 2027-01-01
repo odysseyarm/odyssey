@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use image::{GrayImage, RgbImage};
-use nalgebra::{Point2, Vector2};
+use nalgebra::{Point2, UnitQuaternion, Vector2, Vector3};
 use odyssey_common::ScreenCalibration;
 
 use crate::camera::{CameraError, CameraGeometry, CameraStream, Frames};
@@ -22,6 +22,7 @@ use crate::imu::{GravityEstimator, Tilt};
 use crate::markers::{self, MarkerBlob, MarkerError, MarkerFit};
 pub use crate::pattern::{EdgeCheck, SideSet};
 use crate::pattern::{Pattern, Picture, check_edges, detect};
+use crate::phone::held;
 pub use crate::placement::Circle;
 use crate::solve::{
     self, BURST_FRAMES, ScreenFit, SolveError, SolveOptions, build_calibration, solve_screen,
@@ -36,7 +37,7 @@ mod storage;
 pub use storage::{
     Correction, HISTORY_DIR, MovedMarker, Restored, calibration_from_json, calibration_to_json,
     corrections, load_calibration, restore, save_calibration, save_correction, save_history,
-    undo_restore,
+    undo_correction, undo_restore,
 };
 
 /// Infrared frames averaged when measuring markers.
@@ -253,7 +254,7 @@ pub struct Review {
     /// ill-conditioned for a camera whose position, projected onto the screen's plane, is on
     /// it. `None` when the three are collinear.
     pub seed_circle: Option<Circle>,
-    /// Whether IMU data aligned the result to gravity.
+    /// Whether IMU data aligned the result to gravity. Otherwise the screen is taken for straight.
     pub gravity_aligned: bool,
     /// How far a projector's screen is from flat, from its highest to its lowest part, in meters.
     /// Only known after measuring from several spots.
@@ -998,7 +999,9 @@ impl Session {
                     unit_to_pixel: screen.fit.unit_to_pixel,
                     markers: markers_uv,
                     markers_ir: markers.marker_ir,
-                    camera_to_aligned: screen.fit.camera_to_aligned,
+                    camera_to_aligned: screen
+                        .gravity_aligned
+                        .then_some(screen.fit.camera_to_aligned),
                 })
             })
             .collect::<Result<Vec<_>, SessionError>>()?;
@@ -1025,7 +1028,7 @@ impl Session {
                 size_check: one.review.size_check.filter(|_| as_declared),
                 dots_used: together.dots,
                 seed_circle: markers.seed_circle,
-                gravity_aligned: measured.iter().all(|(spot, _)| spot.gravity_aligned),
+                gravity_aligned: together.gravity_aligned,
                 uneven_m: together.uneven_m,
                 marker_error_m: Some(together.error_m),
                 ..one.review
@@ -1101,7 +1104,15 @@ impl Session {
         markers: MarkerSummary,
         marker_px: [Point2<f32>; 6],
     ) -> Result<Calibration, SessionError> {
-        let calibration = build_calibration(fit, &markers.points_m)?;
+        let mut calibration = build_calibration(fit, &markers.points_m)?;
+        let down = fit.screen_from_aligned.rotation * Vector3::y();
+        let gravity_aligned = screen.gravity_aligned && held::agreed(&[down]).is_some();
+        if !gravity_aligned {
+            // The fit then takes the camera for level. A camera that looks up at the screen would
+            // make the screen lean, and trackers don't start on a screen that leans another way
+            // than its calibration says.
+            calibration.rotation = UnitQuaternion::identity();
+        }
         let review = Review {
             color: screen.color.clone(),
             plane_rmse_m: fit.plane_rmse_m,
@@ -1117,7 +1128,7 @@ impl Session {
             dots_used: fit.dots_used,
             dots_expected: self.pattern.dots().len(),
             seed_circle: markers.seed_circle,
-            gravity_aligned: screen.gravity_aligned,
+            gravity_aligned,
             uneven_m: None,
             marker_error_m: None,
         };

@@ -128,7 +128,7 @@ impl ScreensView {
                 div()
                     .text_sm()
                     .text_color(p.fg_muted)
-                    .child("Restoring one removes it and the newer ones from this list."),
+                    .child("Restoring one keeps the current calibration in this list, so you can go back to it."),
             );
         for correction in history.iter().take(5) {
             let key = (correction.screen_id, correction.at_unix_ms);

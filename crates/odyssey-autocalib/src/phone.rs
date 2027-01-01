@@ -17,7 +17,7 @@ use crate::camera::Intrinsics;
 use crate::pattern::{DetectFailure, Detection, EdgeCheck, Pattern, check_edges, detect};
 use crate::plane::{apply_homography, undistort_pixel};
 
-mod held;
+pub(crate) mod held;
 mod solve;
 
 pub use held::{Held, can_be_down};

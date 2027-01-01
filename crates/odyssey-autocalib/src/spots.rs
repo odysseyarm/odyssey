@@ -10,7 +10,7 @@ use odyssey_common::{MARKER_PATTERN_LEN, ScreenCalibration};
 
 use crate::camera::{CameraGeometry, Intrinsics};
 use crate::pattern::{Correspondence, Detection, Picture};
-use crate::phone::{calibration, max_error_m};
+use crate::phone::{calibration, held, max_error_m};
 use crate::placement::{Circle, PlacementError, tracker_order};
 use crate::plane::{apply_homography, undistort_pixel};
 use crate::solve::compose;
@@ -65,14 +65,17 @@ pub(crate) struct Spot<'a> {
     pub markers: [Point2<f64>; MARKER_PATTERN_LEN],
     /// The markers in the infrared image.
     pub markers_ir: [Point2<f64>; MARKER_PATTERN_LEN],
-    /// Takes the color camera's frame to one with gravity along `y`.
-    pub camera_to_aligned: Matrix3<f64>,
+    /// Takes the color camera's frame to one with gravity along `y`. `None` if the camera couldn't
+    /// tell which way is down.
+    pub camera_to_aligned: Option<Matrix3<f64>>,
 }
 
 /// What all spots say together.
 #[derive(Debug, Clone)]
 pub(crate) struct Together {
     pub calibration: ScreenCalibration<f32>,
+    /// Whether the spots told which way is down. Otherwise the screen is taken for straight.
+    pub gravity_aligned: bool,
     /// The number each marker has in the first spot, in the calibration's order.
     pub order: [usize; MARKER_PATTERN_LEN],
     pub seed_circle: Option<Circle>,
@@ -189,14 +192,19 @@ pub(crate) fn together(
     let uneven_m = surface
         .is_some()
         .then(|| uneven_m(measured.iter().map(|(_, place)| *place)));
-    let downs = spots.iter().enumerate().map(|(index, spot)| {
-        let down = spot.camera_to_aligned.transpose() * Vector3::y();
-        fit.camera(index, &unknowns).pose.rotation.inverse() * down
-    });
-    let down: Vector3<f64> = downs.sum();
+    let downs: Option<Vec<_>> = spots
+        .iter()
+        .enumerate()
+        .map(|(index, spot)| {
+            let down = spot.camera_to_aligned?.transpose() * Vector3::y();
+            Some(fit.camera(index, &unknowns).pose.rotation.inverse() * down)
+        })
+        .collect();
+    let down = downs.and_then(|downs| held::agreed(&downs));
     let markers = order.order.map(|i| places[i]);
     Ok(Together {
-        calibration: calibration(size_m, &markers, surface, Some(&down)),
+        calibration: calibration(size_m, &markers, surface, down.as_ref()),
+        gravity_aligned: down.is_some(),
         order: order.order,
         seed_circle: order.seed_circle,
         dots: measured.len(),

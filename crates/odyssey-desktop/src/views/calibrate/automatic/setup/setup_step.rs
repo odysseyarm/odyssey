@@ -98,12 +98,12 @@ fn replace_note(state: &Wizard, cx: &App) -> Option<String> {
     let history = state.workspace.read(cx).corrections.get(&id);
     let note = if let Some(newest) = history.and_then(|history| history.first()) {
         let how = if newest.is_recalibration() {
-            "recalibrated"
+            "replaced"
         } else {
             "updated automatically"
         };
         format!(
-            "{label} was {how} on {}.",
+            "The calibration of {label} was {how} on {}.",
             date_label(newest.at_unix_ms, &Local)
         )
     } else {
