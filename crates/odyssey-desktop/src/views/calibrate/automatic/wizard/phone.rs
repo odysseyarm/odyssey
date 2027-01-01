@@ -28,6 +28,7 @@ use crate::views::calibrate::automatic::kind::{DisplayKind, SizeOrigin};
 use crate::views::calibrate::automatic::method::{Method, Network, networks};
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::quality::{Verdict, grade_markers};
+use crate::views::calibrate::automatic::upright::Upright;
 use crate::views::calibrate::automatic::worker::{PREVIEW_MAX_WIDTH, encode_rgb};
 
 /// The connection to the phone, and what it did so far.
@@ -102,7 +103,8 @@ pub(crate) struct PhoneResult {
     pub from_files: bool,
 }
 
-/// The part of a photo around the screen, with the positions of what was found in it, in pixels.
+/// The part of a photo around the screen, upright, with the positions of what was found in it, in
+/// pixels.
 #[derive(Debug, Clone)]
 pub(crate) struct PhonePhoto {
     pub image: Arc<RenderImage>,
@@ -142,47 +144,18 @@ impl PhoneResult {
 impl PhonePhoto {
     fn new(photo: &image::RgbImage, report: &Report) -> Option<Self> {
         let screen = report.screen?;
-        let [x, y, w, h] = area_of(
-            photo.dimensions(),
-            screen.iter().chain(&report.lights),
-            0.04,
-        );
-        let shown = image::imageops::crop_imm(photo, x, y, w, h).to_image();
-        let (image, width, height) = encode_rgb(&shown, PREVIEW_MAX_WIDTH);
-        let pixel = |p: &[f64; 2]| [p[0] - f64::from(x), p[1] - f64::from(y)].map(|v| v as f32);
-        let markers: Vec<[f32; 2]> = report.lights.iter().map(pixel).collect();
+        let around = screen.iter().chain(&report.lights);
+        let shown = Upright::new(photo, &screen, around, 0.04);
+        let (image, width, height) = encode_rgb(&shown.image, PREVIEW_MAX_WIDTH);
+        let markers: Vec<[f32; 2]> = report.lights.iter().map(|p| shown.at(p)).collect();
         Some(Self {
             image,
             width,
             height,
-            screen_quad: screen.each_ref().map(pixel),
+            screen_quad: screen.each_ref().map(|p| shown.at(p)),
             markers: markers.try_into().ok()?,
         })
     }
-}
-
-/// Left, top, width and height of the part of a photo of `size` around `points`, which leaves out
-/// most of the room and makes the markers easier to see. `margin` is the room around the points
-/// as a share of the photo's longer side.
-pub(in crate::views::calibrate::automatic) fn area_of<'a>(
-    size: (u32, u32),
-    points: impl Iterator<Item = &'a [f64; 2]>,
-    margin: f64,
-) -> [u32; 4] {
-    let margin = margin * f64::from(size.0.max(size.1));
-    let mut low = [f64::INFINITY; 2];
-    let mut high = [0.0_f64; 2];
-    for point in points {
-        for axis in 0..2 {
-            low[axis] = low[axis].min(point[axis] - margin);
-            high[axis] = high[axis].max(point[axis] + margin);
-        }
-    }
-    let [left, top] = low.map(|v| v.max(0.0) as u32);
-    let (left, top) = (left.min(size.0 - 1), top.min(size.1 - 1));
-    let right = (high[0] as u32).clamp(left + 1, size.0);
-    let bottom = (high[1] as u32).clamp(top + 1, size.1);
-    [left, top, right - left, bottom - top]
 }
 
 fn addresses_of(networks: &[Network]) -> Vec<Ipv4Addr> {
@@ -599,7 +572,7 @@ impl Wizard {
 
 #[cfg(test)]
 mod tests {
-    use super::{Pages, area_of};
+    use super::Pages;
 
     #[test]
     fn offline_mode_sends_no_phone_to_the_internet() {
@@ -617,16 +590,5 @@ mod tests {
         assert_eq!(offline.between_dots(), Some(here[0].into()));
         assert_eq!(offline.local.len(), 2);
         assert_eq!(pages(&[], true).between_dots(), None);
-    }
-
-    #[test]
-    fn the_review_shows_the_screen_and_stays_inside_the_photo() {
-        let screen = [[300.0, 200.0], [700.0, 500.0]];
-        assert_eq!(
-            area_of((1000, 800), screen.iter(), 0.04),
-            [260, 160, 480, 380]
-        );
-        let edge = [[5.0, 10.0], [995.0, 790.0]];
-        assert_eq!(area_of((1000, 800), edge.iter(), 0.04), [0, 0, 1000, 800]);
     }
 }

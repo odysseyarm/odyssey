@@ -11,7 +11,8 @@ use gpui::{
 use odyssey_phone_capture::{Lights, MARKERS};
 
 use super::ui::{act, amber_alert, step_page, working_row};
-use super::wizard::{Files, Phone, Wizard, area_of};
+use super::upright::Upright;
+use super::wizard::{Files, Phone, Wizard};
 use super::worker::encode_rgb;
 use crate::components::ui::{ButtonKind, button, focus_ring};
 use crate::components::wizard::overlay_image;
@@ -27,7 +28,7 @@ const CIRCLE_PX: f32 = 30.0;
 
 /// The lights to choose from, while the person does.
 pub(super) struct Chooser {
-    /// The part of the photo with the lights.
+    /// The part of the photo with the lights, upright.
     pub image: Arc<RenderImage>,
     width: u32,
     height: u32,
@@ -45,12 +46,16 @@ struct Light {
 impl Chooser {
     pub(super) fn new(lights: &Lights) -> Self {
         let (width, height) = lights.photo.dimensions();
-        let [x, y, w, h] = area_of((width, height), lights.places.iter(), 0.5 * TILE_SHARE);
-        let shown = image::imageops::crop_imm(&*lights.photo, x, y, w, h).to_image();
         let tile = (TILE_SHARE * f64::from(width.max(height))) as f32;
-        let (image, width, height) = encode_rgb(&shown, PHOTO_MAX_WIDTH);
+        let shown = Upright::new(
+            &lights.photo,
+            &lights.screen,
+            lights.places.iter(),
+            0.5 * TILE_SHARE,
+        );
+        let (image, width, height) = encode_rgb(&shown.image, PHOTO_MAX_WIDTH);
         let light = |(i, at): (usize, &[f64; 2])| Light {
-            at: [at[0] - f64::from(x), at[1] - f64::from(y)].map(|v| v as f32),
+            at: shown.at(at),
             is_marker: lights.chosen.contains(&i),
         };
         Self {
@@ -290,6 +295,13 @@ mod tests {
 
     use super::*;
 
+    const SCREEN: [[f64; 2]; 4] = [
+        [100.0, 110.0],
+        [450.0, 110.0],
+        [450.0, 300.0],
+        [100.0, 300.0],
+    ];
+
     #[test]
     fn takes_exactly_six() {
         let places: Vec<[f64; 2]> = (0..8)
@@ -297,6 +309,7 @@ mod tests {
             .collect();
         let mut chooser = Chooser::new(&Lights {
             photo: Arc::new(RgbImage::new(600, 400)),
+            screen: SCREEN,
             places,
             chosen: vec![0, 1, 2, 3, 4],
             choose: true,
@@ -320,6 +333,7 @@ mod tests {
     fn six_lights_are_only_confirmed() {
         let mut chooser = Chooser::new(&Lights {
             photo: Arc::new(RgbImage::new(600, 400)),
+            screen: SCREEN,
             places: vec![[100.0, 90.0]; MARKERS],
             chosen: (0..MARKERS).collect(),
             choose: true,

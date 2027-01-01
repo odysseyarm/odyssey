@@ -27,8 +27,8 @@ export type Outcome = {
  */
 problem: string | null, 
 /**
- * Lights in the photo from the middle that stay in place, in pixels: top row first, each row
- * from the left. Six of them can be chosen as the markers.
+ * Lights in the photo from the middle that stay in place, in pixels: the screen's top row
+ * first, each row from the left. Six of them can be chosen as the markers.
  */
 choices: Array<[number, number]>, 
 /**

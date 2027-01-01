@@ -1,4 +1,4 @@
-use image::imageops::FilterType;
+use image::imageops::{FilterType, rotate90, rotate180, rotate270};
 use nalgebra::{Matrix3, Rotation3, Vector2, Vector3};
 use odyssey_autocalib::pattern::{Pattern, Picture};
 use odyssey_common::ScreenSurface;
@@ -57,11 +57,11 @@ pub(crate) fn photo_of(side: f64, markers: &[[f64; 2]], zoom: f64) -> Vec<u8> {
     jpeg
 }
 
-/// What a camera sees whose picture is shifted by `shift` pixels and `scale` times as big.
 /// The color of a marker's light around its overexposed middle.
 const VIOLET: [f64; 3] = [170.0, 90.0, 190.0];
 
-/// Each of `lights` is a place on the screen and the color of its rim.
+/// What a camera sees whose picture is shifted by `shift` pixels and `scale` times as big. Each of
+/// `lights` is a place on the screen and the color of its rim.
 fn image_of(
     side: f64,
     lights: &[([f64; 2], [f64; 3])],
@@ -317,7 +317,7 @@ fn a_phone_held_sideways_works_too() {
         let upright = decode(&photo(side)).expect("the photo can be read");
         let mut jpeg = Vec::new();
         JpegEncoder::new_with_quality(&mut jpeg, 92)
-            .encode_image(&image::imageops::rotate90(&upright))
+            .encode_image(&rotate90(&upright))
             .expect("the photo can be encoded");
         let (report, solved) = capture.add(place, jpeg.into());
         assert_eq!(report.problem, None);
@@ -404,6 +404,29 @@ fn a_person_can_choose_when_another_light_looks_like_a_marker() {
     capture.add(Place::Left, Bytes::from_static(b"not a photo"));
     assert_eq!(capture.progress().result, None);
     assert_eq!(picked(&capture), [0, 7, 7]);
+}
+
+#[test]
+fn numbers_the_lights_as_on_the_screen_however_the_phone_is_held() {
+    let mut markers = MARKERS.to_vec();
+    markers.push([0.45, 0.845]);
+    let lights: Vec<_> = markers.into_iter().map(|m| (m, VIOLET)).collect();
+    for turn in [rotate90, rotate180, rotate270] {
+        let mut capture = Capture::new(screen());
+        for (place, side) in [
+            (Place::Left, -35.0),
+            (Place::Middle, 0.0),
+            (Place::Right, 35.0),
+        ] {
+            let image = turn(&image_of(side, &lights, 1.0, [0.0; 2], 1.0));
+            capture.add_image(place, image.into(), &[], None);
+        }
+        let result = capture.progress().result.expect("three good photos");
+        assert_eq!((result.choices.len(), result.choose), (7, true));
+        // The fifth is not a marker: the second one below the screen.
+        let solved = capture.choose([0, 1, 2, 3, 5, 6]);
+        assert_near_the_markers(&solved.expect("these are the markers"));
+    }
 }
 
 /// Three photos with a lamp, and without the first marker in the one from the left.

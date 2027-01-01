@@ -7,7 +7,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{ImageError, ImageFormat, ImageReader, Limits, RgbImage};
 use nalgebra::Point2;
 use odyssey_autocalib::pattern::{DetectFailure, EdgeCheck, SideSet};
-use odyssey_autocalib::phone::{self, Held, PhoneError, PhoneFit, Photo, Survey};
+use odyssey_autocalib::phone::{self, Held, MarkerLight, PhoneError, PhoneFit, Photo, Survey};
 use serde::{Deserialize, Serialize};
 
 use crate::live::{Live, Look};
@@ -103,8 +103,8 @@ impl Progress {
 pub struct Outcome {
     /// Why the photos give no calibration and what to do, or `None` if they do.
     pub problem: Option<String>,
-    /// Lights in the photo from the middle that stay in place, in pixels: top row first, each row
-    /// from the left. Six of them can be chosen as the markers.
+    /// Lights in the photo from the middle that stay in place, in pixels: the screen's top row
+    /// first, each row from the left. Six of them can be chosen as the markers.
     pub choices: Vec<[f64; 2]>,
     /// Which of `choices` count as the markers.
     pub chosen: Vec<usize>,
@@ -290,7 +290,7 @@ impl Capture {
             place,
             problem,
             size: photo.size_px,
-            screen: Some(photo.screen.quad_px.each_ref().map(point)),
+            screen: Some(corners(&photo)),
             lights: lights.iter().map(|l| point(&l.center)).collect(),
         };
         let photo = report.problem.is_none().then_some(photo);
@@ -481,8 +481,10 @@ impl Capture {
         let middle = self.good().map(|good| &good[Place::Middle as usize].photo);
         if let (Some(together), Some(photo)) = (&self.together, middle) {
             for (i, choice) in together.choices.iter().enumerate() {
-                let place = place_in(&together.survey, Place::Middle, *choice, photo);
-                outcome.choices.extend(place.map(|p| [p.x, p.y]));
+                let light = light_in(&together.survey, Place::Middle, *choice, photo);
+                outcome
+                    .choices
+                    .extend(light.map(|l| [l.center.x, l.center.y]));
                 if markers.contains(choice) {
                     outcome.chosen.push(i);
                 }
@@ -492,21 +494,30 @@ impl Capture {
     }
 }
 
-/// Where `light` of the survey is in the photo from `place`, in pixels.
-fn place_in(survey: &Survey, place: Place, light: usize, photo: &Photo) -> Option<Point2<f64>> {
+/// What `photo`, the one from `place`, shows of `light` of the survey.
+fn light_in(survey: &Survey, place: Place, light: usize, photo: &Photo) -> Option<MarkerLight> {
     let light = survey.lights().nth(light)?[place as usize]?;
-    Some(photo.lights[light].center)
+    Some(photo.lights[light])
 }
 
-/// The lights of `survey` in the order of [`Outcome::choices`].
+/// The screen's corners in `photo` from its top left, clockwise, in pixels.
+fn corners(photo: &Photo) -> [[f64; 2]; 4] {
+    photo.screen.quad_px.each_ref().map(|p| [p.x, p.y])
+}
+
+/// The lights of `survey` in the order of [`Outcome::choices`]. It goes by their places on the
+/// screen, because a photo from a phone that is held sideways can be turned.
 fn choices(survey: &Survey, middle: &Photo) -> Vec<usize> {
-    let [_, _, bottom, _] = middle.screen.quad_px;
-    let [top, ..] = middle.screen.quad_px;
     let mut choices: Vec<(usize, Point2<f64>)> = (0..survey.lights().len())
-        .filter_map(|light| Some((light, place_in(survey, Place::Middle, light, middle)?)))
+        .filter_map(|light| {
+            Some((
+                light,
+                light_in(survey, Place::Middle, light, middle)?.on_screen,
+            ))
+        })
         .collect();
     choices.sort_by(|(_, a), (_, b)| {
-        let is_low = |p: &Point2<f64>| p.y > f64::midpoint(top.y, bottom.y);
+        let is_low = |p: &Point2<f64>| p.y > 0.5;
         is_low(a).cmp(&is_low(b)).then(a.x.total_cmp(&b.x))
     });
     choices.into_iter().map(|(light, _)| light).collect()

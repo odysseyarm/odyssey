@@ -14,7 +14,7 @@ use image::{
 };
 use odyssey_autocalib::phone::{self, PhoneError, Photo};
 
-use super::{Capture, Good, Place, Report};
+use super::{Capture, Good, Place, Report, corners};
 use crate::{MARKERS, Solved};
 
 /// What the person chooses on this computer. Each time brings an
@@ -61,7 +61,9 @@ pub struct Checked {
 #[derive(Debug, Clone)]
 pub struct Lights {
     pub photo: Arc<RgbImage>,
-    /// In pixels: top row first, each row from the left.
+    /// The screen's corners in pixels, from its top left, clockwise.
+    pub screen: [[f64; 2]; 4],
+    /// In pixels: the screen's top row first, each row from the left.
     pub places: Vec<[f64; 2]>,
     /// Which of `places` count as the markers.
     pub chosen: Vec<usize>,
@@ -133,11 +135,15 @@ impl Capture {
             ),
             _ => outcome.and_then(|o| o.problem.clone()),
         };
-        let lights = outcome.zip(self.good()).map(|(outcome, good)| Lights {
-            photo: Arc::clone(&good[Place::Middle as usize].image),
-            places: outcome.choices.clone(),
-            chosen: outcome.chosen.clone(),
-            choose: outcome.choose,
+        let lights = outcome.zip(self.good()).map(|(outcome, good)| {
+            let middle = good[Place::Middle as usize];
+            Lights {
+                photo: Arc::clone(&middle.image),
+                screen: corners(&middle.photo),
+                places: outcome.choices.clone(),
+                chosen: outcome.chosen.clone(),
+                choose: outcome.choose,
+            }
         });
         Checked {
             photos: self.progress().photos,
