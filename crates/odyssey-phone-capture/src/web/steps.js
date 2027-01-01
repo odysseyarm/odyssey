@@ -12,6 +12,16 @@ export const PLACES = [
   { id: 'right', title: 'From the right', hint: 'Stand as far to the right as you did to the left.', at: [60, 39] },
 ];
 
+/**
+ * The shutter works even before the camera has found the screen.
+ * @param {Place[]} missing
+ * @param {Place | null} toward
+ */
+export function shutterPlace(missing, toward) {
+  if (toward && missing.includes(toward)) return toward;
+  return missing.includes('middle') ? 'middle' : missing[0];
+}
+
 // Enough detail for the markers, and a small enough photo for a slow network.
 const LONG_SIDE = 3200;
 
@@ -50,6 +60,9 @@ function makeCard({ id, title, hint, at }, index, on) {
   you.setAttribute('cx', String(at[0]));
   you.setAttribute('cy', String(at[1]));
   input.id = `photo-${id}`;
+  heading.id = `heading-${id}`;
+  input.setAttribute('aria-describedby', heading.id);
+  retake.setAttribute('aria-describedby', heading.id);
   label.htmlFor = input.id;
   input.addEventListener('change', () => {
     const picked = input.files?.[0];

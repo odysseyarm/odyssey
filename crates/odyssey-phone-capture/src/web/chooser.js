@@ -53,7 +53,7 @@ export function makeChooser(choose) {
       heading.textContent = only ? 'Are these the six markers?' : 'Choose the six markers';
       advice.textContent = only
         ? 'Check that every circle is on a marker.'
-        : "Select the six lights that are markers. If a marker isn't here, take the photo again where it is hidden or hard to see.";
+        : 'Tap the close-ups to select or clear a light. If a marker is missing, retake the photo.';
       const [width, height] = middle.size;
       canvas.width = photo.width;
       canvas.height = photo.height;
@@ -102,6 +102,9 @@ export function makeChooser(choose) {
       count();
       section.hidden = false;
     },
-    scroll: () => section.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+    scroll: () => {
+      heading.focus({ preventScroll: true });
+      section.scrollIntoView({ block: 'start' });
+    },
   };
 }
