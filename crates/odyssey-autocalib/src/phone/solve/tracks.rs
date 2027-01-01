@@ -94,19 +94,29 @@ pub(super) fn meeting_points(
     kept
 }
 
-/// The photo in which a marker may be hidden: a light that looks like the markers is in all the
-/// others.
+/// A light that looks like the markers and that all photos but one show.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Hidden {
+    /// The photo that doesn't.
+    pub(super) photo: usize,
+    /// Where the light would be in it, in pixels.
+    pub(super) expected: Point2<f64>,
+    /// How different it is from the markers, see [`MAX_STRANGENESS`].
+    strangeness: f64,
+}
+
+/// The markers that may be hidden in one photo, the likeliest first.
 ///
 /// If `six` were picked as the markers, one of them may then be another light that took its
 /// place. If not, this is why there are too few.
-pub(super) fn hidden_in(
+pub(super) fn hidden(
     photos: &[Photo],
     fit: &Fit,
     unknowns: &DVector<f64>,
     height_m: f64,
     points: &[MeetingPoint],
     six: Option<&[usize; MARKER_PATTERN_LEN]>,
-) -> Option<usize> {
+) -> Vec<Hidden> {
     let cameras: Vec<Camera> = (0..photos.len()).map(|i| fit.camera(i, unknowns)).collect();
     let used = |photo: usize, light: usize| points.iter().any(|p| p.lights[photo] == Some(light));
     // How different a point is from the markers. One of the six may be the light that took a
@@ -133,7 +143,7 @@ pub(super) fn hidden_in(
         let depth = (point.place.z / MARKER_SD_M[2]).powi(2);
         Some(nearest.iter().sum::<f64>() / compared as f64 + depth)
     };
-    let mut best: Option<(f64, usize)> = None;
+    let mut found = Vec::new();
     for hidden_in in 0..photos.len() {
         let mut others = (0..photos.len()).filter(|&photo| photo != hidden_in);
         let (Some(a), Some(b)) = (others.next(), others.next()) else {
@@ -145,17 +155,19 @@ pub(super) fn hidden_in(
             }
             let mut lights = vec![None; photos.len()];
             (lights[a], lights[b]) = (Some(i), Some(j));
-            let strangeness = follow(photos, &cameras, lights, Some(hidden_in))
-                .filter(|point| point.lights.iter().flatten().count() + 1 == photos.len())
-                .and_then(|point| strangeness(&point));
-            if let Some(strangeness) = strangeness
-                && strangeness < best.map_or(MAX_STRANGENESS, |best| best.0)
-            {
-                best = Some((strangeness, hidden_in));
-            }
+            let point = follow(photos, &cameras, lights, Some(hidden_in))
+                .filter(|point| point.lights.iter().flatten().count() + 1 == photos.len());
+            found.extend(point.and_then(|point| {
+                Some(Hidden {
+                    photo: hidden_in,
+                    expected: cameras[hidden_in].project(&point.place),
+                    strangeness: strangeness(&point).filter(|s| *s < MAX_STRANGENESS)?,
+                })
+            }));
         }
     }
-    best.map(|best| best.1)
+    found.sort_by(|a, b| a.strangeness.total_cmp(&b.strangeness));
+    found
 }
 
 /// The lights of photos `a` and `b` that appear close enough together on the glass to be the
@@ -280,12 +292,37 @@ pub(super) fn six_alike(
     Ok(six)
 }
 
+/// The first photo in which one of `six` doesn't look like the other five, such as another light
+/// in the place of a hidden marker. [`six_alike`] goes by the mean over the photos, where two
+/// clear lights make up for a wrong one.
+pub(super) fn unlike_in(
+    photos: &[Photo],
+    points: &[MeetingPoint],
+    six: &[usize; MARKER_PATTERN_LEN],
+) -> Option<usize> {
+    (0..photos.len()).find(|&photo| {
+        let light = |&point: &usize| Some(&photos[photo].lights[points[point].lights[photo]?]);
+        let lights: Vec<&MarkerLight> = six.iter().filter_map(light).collect();
+        lights.iter().any(|light| {
+            // The light itself counts as 0.
+            let sum: f64 = lights
+                .iter()
+                .map(|other| light_difference(light, other))
+                .sum();
+            sum > MAX_DIFFERENCE * (lights.len() - 1) as f64
+        })
+    })
+}
+
 /// How different two lights look in the photos that show both, squared and in units of what is
 /// expected of two markers.
 fn difference(photos: &[Photo], a: &MeetingPoint, b: &MeetingPoint) -> f64 {
-    in_photos(photos, a, b, |a, b| {
-        ((a.flux - b.flux) / FLUX_SD).powi(2) + color_difference(a, b)
-    })
+    in_photos(photos, a, b, light_difference)
+}
+
+/// The same for two lights in one photo.
+fn light_difference(a: &MarkerLight, b: &MarkerLight) -> f64 {
+    ((a.flux - b.flux) / FLUX_SD).powi(2) + color_difference(a, b)
 }
 
 /// The mean of `compare` over the photos that show both lights. Light is compared within a photo

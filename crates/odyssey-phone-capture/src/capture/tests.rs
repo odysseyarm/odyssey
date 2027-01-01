@@ -459,6 +459,107 @@ fn names_the_photo_that_misses_a_marker() {
     assert!(!result.choose, "the same six again would not help");
 }
 
+/// A photo in which the markers are dim, and a lamp. The one that is `hard` to see is on a housing
+/// hardly wider than its light, in front of a brighter wall. Also returns where that one is.
+fn dim(side: f64, hard: Option<usize>) -> (RgbImage, [f64; 2]) {
+    let markers = MARKERS.map(|marker| (marker, VIOLET));
+    let clear = image_of(side, &markers, 1.0, [0.0; 2], 1.0);
+    let clear = phone::read_photo(&screen().pattern, &clear, SIZE_M[1]).expect("a clear photo");
+    let lamp = [&markers[..], &[([0.5, -0.1], [200.0, 190.0, 180.0])]].concat();
+    let mut image = image_of(side, &lamp, 1.0, [0.0; 2], 1.0);
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        for (i, light) in clear.lights.iter().enumerate() {
+            let (dx, dy) = (f64::from(x) - light.center.x, f64::from(y) - light.center.y);
+            let distance = dx.hypot(dy);
+            let is_hard = hard == Some(i);
+            if distance < 2.5 {
+                *pixel = image::Rgb([92, 48, 53]);
+            } else if distance < 16.0 && !is_hard || is_hard && dx.abs() < 25.0 && dy.abs() < 5.0 {
+                *pixel = image::Rgb([30; 3]);
+            } else if distance < 30.0 && is_hard {
+                *pixel = image::Rgb([106, 92, 97]);
+            }
+        }
+    }
+    let at = hard.map_or([0.0; 2], |hard| clear.lights[hard].center.into());
+    (image, at)
+}
+
+#[test]
+fn finds_a_marker_that_hardly_stands_out_where_the_other_photos_show_it() {
+    let (left, middle) = (dim(-35.0, None).0, dim(0.0, None).0);
+    // One above the screen and one below.
+    for hard in [1, 5] {
+        let (right, at) = dim(35.0, Some(hard));
+        let mut capture = Capture::new(screen());
+        let (report, _) = capture.add_image(Place::Right, right.into(), &[], None);
+        assert_eq!((report.problem, report.lights.len()), (None, 6));
+        let miss = |light: &[f64; 2]| (light[0] - at[0]).hypot(light[1] - at[1]);
+        assert!(report.lights.iter().all(|light| miss(light) > 5.0));
+
+        capture.add_image(Place::Left, left.clone().into(), &[], None);
+        let solved = capture
+            .add_image(Place::Middle, middle.clone().into(), &[], None)
+            .1;
+        assert_near_the_markers(&solved.expect("the marker is found"));
+        let photos = capture.progress().photos;
+        assert!(photos.iter().all(|photo| photo.lights.len() == 6));
+    }
+}
+
+#[test]
+fn asks_when_a_light_looks_different_in_one_photo() {
+    // From the right, a marker is hidden, and a white glint is almost where it would be.
+    let mut right = image(35.0);
+    for (x, y, pixel) in right.enumerate_pixels_mut() {
+        *pixel = match (f64::from(x) - 805.3).hypot(f64::from(y) - 323.9) {
+            ..2.5 => image::Rgb([235, 228, 220]),
+            ..16.0 => image::Rgb([40; 3]),
+            _ => *pixel,
+        };
+    }
+    let mut capture = Capture::new(screen());
+    capture.add_image(Place::Left, image(-35.0).into(), &[], None);
+    capture.add_image(Place::Middle, image(0.0).into(), &[], None);
+    let (report, solved) = capture.add_image(Place::Right, right.into(), &[], None);
+    assert_eq!(report.problem, None);
+    assert!(solved.is_none());
+    let result = capture.progress().result.expect("three good photos");
+    assert!(result.choose);
+    assert_eq!(result.chosen.len(), 6);
+    let problem = result.problem.expect("a marker may be hidden");
+    assert!(problem.contains("in the photo from the right"), "{problem}");
+}
+
+#[test]
+fn asks_about_the_six_instead_of_for_the_same_photo_again_and_again() {
+    // A red lamp can't be a marker when the others are violet.
+    let lamp = ([0.5, -0.04], [200.0, 40.0, 38.0]);
+    let lights = [&MARKERS.map(|marker| (marker, VIOLET))[..], &[lamp]].concat();
+    // Something that looks like a marker, but not from the right.
+    let glint = [&*lights, &[([0.45, 0.845], VIOLET)]].concat();
+    let mut capture = Capture::new(screen());
+    for (place, side) in [(Place::Left, -35.0), (Place::Middle, 0.0)] {
+        let image = image_of(side, &glint, 1.0, [0.0; 2], 1.0);
+        capture.add_image(place, image.into(), &[], None);
+    }
+    for _ in 0..2 {
+        let image = image_of(35.0, &lights, 1.0, [0.0; 2], 1.0);
+        let (report, solved) = capture.add_image(Place::Right, image.into(), &[], None);
+        assert_eq!(report.problem, None);
+        assert!(solved.is_none());
+        let result = capture.progress().result.expect("three good photos");
+        assert!(result.choose);
+        assert_eq!(result.choices.len(), 7);
+        let problem = result.problem.expect("a marker may be hidden");
+        assert!(problem.contains("in the photo from the right"), "{problem}");
+        assert_eq!(result.chosen.len(), 6);
+    }
+    let chosen = capture.progress().result.expect("still asks").chosen;
+    let solved = capture.choose(chosen.try_into().unwrap());
+    assert_near_the_markers(&solved.expect("these are the markers"));
+}
+
 /// A phone with a strong infrared filter shows the markers red.
 #[test]
 fn red_markers_work_too() {

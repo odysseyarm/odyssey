@@ -32,6 +32,9 @@ pub struct Look {
     pub take: Option<Place>,
     /// The place the hint leads to.
     pub toward: Option<Place>,
+    /// Whether only marker lights are missing. With the lights on they can be so faint that only
+    /// the picture in full detail shows them.
+    pub closer: bool,
     /// Width and height of the camera's picture in pixels.
     pub size: (u32, u32),
     /// The screen's corners from the top left, clockwise, in pixels.
@@ -43,14 +46,18 @@ pub struct Look {
 /// Follows the camera from one look to the next.
 #[derive(Debug, Default)]
 pub(crate) struct Live {
+    /// The screen's corners in the last picture, as shares of its longer side.
     last: Option<[Point2<f64>; 4]>,
+    steady: bool,
 }
 
 impl Live {
+    /// Looks at `image`. `again` says that it is the last one in more detail.
     pub(crate) fn look(
         &mut self,
         screen: &Screen,
         image: &RgbImage,
+        again: bool,
         missing: impl Iterator<Item = Place>,
     ) -> Look {
         let size = image.dimensions();
@@ -60,6 +67,7 @@ impl Live {
                 hint: "Point the phone at the screen, with the whole screen in view.".into(),
                 take: None,
                 toward: None,
+                closer: false,
                 size,
                 screen: None,
                 lights: Vec::new(),
@@ -67,21 +75,29 @@ impl Live {
         };
         let corners = photo.screen.quad_px;
         let longer = f64::from(size.0.max(size.1));
-        let moved = self.last.replace(corners).map(|last| {
-            let moves = last.iter().zip(&corners).map(|(a, b)| (a - b).norm());
-            moves.fold(0.0, f64::max) / longer
-        });
-        let steady = moved.is_some_and(|moved| moved <= STEADY);
+        if !again {
+            let corners = corners.map(|corner| corner / longer);
+            let last = self.last.replace(corners);
+            self.steady = last.is_some_and(|last| {
+                let mut moves = last.iter().zip(&corners).map(|(a, b)| (a - b).norm());
+                moves.all(|moved| moved <= STEADY)
+            });
+        }
 
         let angle = phone::viewing_angle(screen.size_m, &photo);
         let nearest = angle.and_then(|angle| {
             missing.min_by(|a, b| off(*a, angle).abs().total_cmp(&off(*b, angle).abs()))
         });
-        let (hint, take) = match (angle, nearest) {
-            (Some(angle), Some(place)) => match problem(screen, &photo, place, angle) {
-                Some(problem) => (problem, None),
-                None if steady => ("Taking the photo. Hold still.".into(), Some(place)),
-                None => ("Good. Hold still.".into(), None),
+        let in_view = angle.zip(nearest).map(|(angle, place)| {
+            view_problem(screen, &photo, place, angle).map_or(Ok(place), Err)
+        });
+        let lights = lights_problem(photo.lights.len());
+        let closer = matches!(in_view, Some(Ok(_))) && lights.is_some();
+        let (hint, take) = match (angle, in_view) {
+            (_, Some(in_view)) => match in_view.and_then(|place| lights.map_or(Ok(place), Err)) {
+                Err(problem) => (problem, None),
+                Ok(place) if self.steady => ("Taking the photo. Hold still.".into(), Some(place)),
+                Ok(_) => ("Good. Hold still.".into(), None),
             },
             (Some(_), None) => ("All three photos are taken.".into(), None),
             (None, _) => (
@@ -93,6 +109,7 @@ impl Live {
             hint,
             take,
             toward: nearest,
+            closer,
             size,
             screen: Some(corners.map(|c| [c.x, c.y])),
             lights: photo
@@ -140,8 +157,8 @@ fn off(place: Place, angle: f64) -> f64 {
         }
 }
 
-/// What still keeps `photo` from being the one from `place`, seen from `angle`.
-fn problem(screen: &Screen, photo: &Photo, place: Place, angle: f64) -> Option<String> {
+/// What is wrong with the view of the screen for the photo from `place`, seen from `angle`.
+fn view_problem(screen: &Screen, photo: &Photo, place: Place, angle: f64) -> Option<String> {
     if let Some(Way { to, little }) = place.way(angle) {
         let how = if little { "Step a little" } else { "Step" };
         return Some(format!("{how} to the {to}, and keep the screen in view."));
@@ -158,7 +175,12 @@ fn problem(screen: &Screen, photo: &Photo, place: Place, angle: f64) -> Option<S
             "Turn the phone sideways, so the screen fills more of the picture.".into()
         });
     }
-    match photo.lights.len() {
+    None
+}
+
+/// What to do about too few `lights`.
+fn lights_problem(lights: usize) -> Option<String> {
+    match lights {
         0 => Some("Turn on the markers. None of them is visible.".into()),
         1 => Some(
             "Only 1 marker light is visible. Turn on all six, and make sure nothing hides them."
@@ -215,14 +237,14 @@ mod tests {
     fn leads_from_one_photo_to_the_next() {
         let mut capture = Capture::new(screen());
         // Standing in front, that photo comes first. A first look can't tell that it is steady.
-        let look = capture.look(&image(-4.0));
+        let look = capture.look(&image(-4.0), false);
         assert_eq!((look.take, look.toward), (None, Some(Place::Middle)));
         assert!(look.hint.contains("Hold still"), "{}", look.hint);
         assert_eq!(look.lights.len(), 6);
         // It moved.
-        let look = capture.look(&image(5.0));
+        let look = capture.look(&image(5.0), false);
         assert_eq!(look.take, None);
-        let look = capture.look(&image(5.0));
+        let look = capture.look(&image(5.0), false);
         assert_eq!(look.take, Some(Place::Middle));
         assert!(
             capture
@@ -233,38 +255,60 @@ mod tests {
         );
 
         // The nearer side is next.
-        let look = capture.look(&image(8.0));
+        let look = capture.look(&image(8.0), false);
         assert_eq!((look.take, look.toward), (None, Some(Place::Right)));
         assert!(look.hint.starts_with("Step to the right"), "{}", look.hint);
-        let look = capture.look(&image(18.0));
+        let look = capture.look(&image(18.0), false);
         assert!(look.hint.starts_with("Step to the right"), "{}", look.hint);
-        capture.look(&image(30.0));
-        assert_eq!(capture.look(&image(30.0)).take, Some(Place::Right));
+        capture.look(&image(30.0), false);
+        assert_eq!(capture.look(&image(30.0), false).take, Some(Place::Right));
         capture.add_image(Place::Right, image(30.0).into(), &[], None);
 
-        let look = capture.look(&image(30.0));
+        let look = capture.look(&image(30.0), false);
         assert_eq!((look.take, look.toward), (None, Some(Place::Left)));
         assert!(look.hint.starts_with("Step to the left"), "{}", look.hint);
-        capture.look(&image(-32.0));
-        assert_eq!(capture.look(&image(-32.0)).take, Some(Place::Left));
+        capture.look(&image(-32.0), false);
+        assert_eq!(capture.look(&image(-32.0), false).take, Some(Place::Left));
         assert!(
             capture
                 .add_image(Place::Left, image(-32.0).into(), &[], None)
                 .1
                 .is_some()
         );
-        assert_eq!(capture.look(&image(0.0)).toward, None);
+        assert_eq!(capture.look(&image(0.0), false).toward, None);
 
         capture.forget(Place::Left);
         assert_eq!(capture.progress().result, None);
-        assert_eq!(capture.look(&image(-32.0)).toward, Some(Place::Left));
+        assert_eq!(capture.look(&image(-32.0), false).toward, Some(Place::Left));
+    }
+
+    #[test]
+    fn a_closer_look_shows_lights_that_are_too_small() {
+        let whole = image(0.0);
+        let (width, height) = whole.dimensions();
+        let small = image::imageops::thumbnail(&whole, width / 4, height / 4);
+        let mut capture = Capture::new(screen());
+        for steady in [false, true] {
+            let look = capture.look(&small, false);
+            assert!(look.closer && look.take.is_none(), "{}", look.hint);
+            assert!(look.hint.contains("marker"), "{}", look.hint);
+            // The same picture again doesn't mean that the phone is held still.
+            let look = capture.look(&whole, true);
+            assert_eq!(look.take, steady.then_some(Place::Middle));
+            assert!(!look.closer);
+        }
+
+        // Nothing is gained by it while the phone is in the wrong place.
+        capture.look(&small, false);
+        capture.add_image(Place::Middle, whole.into(), &[], None);
+        assert!(!capture.look(&small, false).closer);
     }
 
     #[test]
     fn says_what_is_in_the_way_of_a_photo() {
         let mut capture = Capture::new(screen());
         let mut hint = |image: &RgbImage| {
-            let look = capture.look(image);
+            let look = capture.look(image, false);
             assert_eq!(look.take, None);
             look.hint
         };

@@ -7,7 +7,7 @@ export class Session {
   constructor(invite: string);
   free(): void;
   connection(): string;
-  look(rgba: Uint8Array, width: number): string;
+  look(rgba: Uint8Array, width: number, again: boolean): string;
   add(place: string, rgba: Uint8Array, width: number, height: number, held: Float64Array): string;
   choose(chosen: Uint32Array): string;
   forget(place: string): void;

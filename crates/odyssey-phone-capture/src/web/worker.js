@@ -79,11 +79,16 @@ const jobs = {
    * @param {{ pictures: [ImageBitmap] }} details
    */
   look({ pictures: [picture] }) {
+    /** @returns {import('./types').Look} */
+    const lookIn = (/** @type {number} */ side, /** @type {boolean} */ again) => {
+      const { data, width } = draw(picture, side);
+      return JSON.parse(session().look(new Uint8Array(data.buffer), width, again));
+    };
     const began = performance.now();
-    const { data, width } = draw(picture, LOOK_SIDES[detail]);
-    /** @type {import('./types').Look} */
-    const look = JSON.parse(session().look(new Uint8Array(data.buffer), width));
+    const side = LOOK_SIDES[detail];
+    let look = lookIn(side, false);
     if (performance.now() - began > MAX_LOOK_MS && detail < LOOK_SIDES.length - 1) detail += 1;
+    if (look.closer && Math.max(picture.width, picture.height) > side) look = lookIn(PHOTO_SIDE, true);
     return { look, picture: look.take ? picture : undefined };
   },
   /**

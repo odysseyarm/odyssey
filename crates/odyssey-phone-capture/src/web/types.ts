@@ -66,6 +66,11 @@ take: Place | null,
  */
 toward: Place | null, 
 /**
+ * Whether only marker lights are missing. With the lights on they can be so faint that only
+ * the picture in full detail shows them.
+ */
+closer: boolean, 
+/**
  * Width and height of the camera's picture in pixels.
  */
 size: [number, number], 

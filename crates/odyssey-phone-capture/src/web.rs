@@ -35,9 +35,10 @@ impl Session {
         json(&self.0.connection())
     }
 
-    /// Looks at a picture from the live camera.
-    pub fn look(&mut self, rgba: &[u8], width: u32) -> String {
-        json(&self.0.look(&picture(rgba, width)))
+    /// Looks at a picture from the live camera. `again` says that it is the last one in more
+    /// detail.
+    pub fn look(&mut self, rgba: &[u8], width: u32, again: bool) -> String {
+        json(&self.0.look(&picture(rgba, width), again))
     }
 
     /// Takes a photo from `place` and returns the lines to send to the computer. Pictures that
