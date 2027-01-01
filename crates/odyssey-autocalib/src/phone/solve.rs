@@ -17,6 +17,7 @@
 
 use std::collections::BTreeSet;
 
+use image::RgbImage;
 use nalgebra::{DVector, Matrix3, Point3, UnitQuaternion, Vector2, Vector3};
 use odyssey_common::{MARKER_PATTERN_LEN, MarkerPower, ScreenCalibration, ScreenSurface};
 
@@ -199,6 +200,10 @@ pub struct Survey {
     points: Vec<tracks::MeetingPoint>,
     /// The six that [`tracks::six_alike`] finds among `points`.
     six: Result<[usize; MARKER_PATTERN_LEN], PhoneError>,
+    /// The same, also when one of them may be another light that took a hidden marker's place.
+    likely: Option<[usize; MARKER_PATTERN_LEN]>,
+    /// The markers that one of the photos may miss.
+    hidden: Vec<tracks::Hidden>,
     one_color: bool,
     spread_deg: f64,
 }
@@ -280,17 +285,18 @@ impl Survey {
                 point.look_in(photo, &camera);
             }
         }
-        let hidden_in = |six| tracks::hidden_in(photos, &fit, &cameras, size_m[1], &points, six);
-        let six = match tracks::six_alike(photos, &points) {
-            Ok(six) => {
-                hidden_in(Some(&six)).map_or(Ok(six), |photo| Err(PhoneError::Hidden { photo }))
+        let alike = tracks::six_alike(photos, &points);
+        let hidden = match &alike {
+            Ok(_) | Err(PhoneError::Markers { .. }) => {
+                let six = alike.as_ref().ok();
+                tracks::hidden(photos, &fit, &cameras, size_m[1], &points, six)
             }
-            Err(PhoneError::Markers { found }) => Err(hidden_in(None)
-                .map_or(PhoneError::Markers { found }, |photo| PhoneError::Hidden {
-                    photo,
-                })),
-            Err(error) => Err(error),
+            Err(_) => Vec::new(),
         };
+        let likely = alike.as_ref().ok().copied();
+        let unlike_in = || tracks::unlike_in(photos, &points, likely.as_ref()?);
+        let hidden_in = hidden.first().map(|hidden| hidden.photo).or_else(unlike_in);
+        let six = hidden_in.map_or(alike, |photo| Err(PhoneError::Hidden { photo }));
         let one_color = tracks::one_color(photos, &points);
         Ok(Self {
             size_m,
@@ -302,8 +308,51 @@ impl Survey {
             cameras,
             points,
             six,
+            likely,
+            hidden,
             spread_deg,
         })
+    }
+
+    /// Like [`Survey::new`], and if one of `photos` may miss a marker, looks for it again where the
+    /// others show that it has to be.
+    ///
+    /// In a bright room, a marker may differ from what is around it only in color, as many other
+    /// things do. At the place where it has to be, that is enough. `images` are the photos
+    /// themselves. A marker that is found this way is added to the lights of its photo.
+    ///
+    /// # Errors
+    ///
+    /// Like [`Survey::new`].
+    pub fn looking_closer(
+        size_m: [f64; 2],
+        picture: Picture,
+        aspect: f64,
+        photos: &mut [Photo],
+        images: &[&RgbImage],
+        more: &[(usize, Photo)],
+    ) -> Result<Self, PhoneError> {
+        let survey = Self::new(size_m, picture, photos, more)?;
+        let mut closer = photos.to_vec();
+        let mut latest = survey.clone();
+        // Each marker that is found can show where another one has to be.
+        for _ in 0..MARKER_PATTERN_LEN {
+            let mut found = false;
+            for hidden in &latest.hidden {
+                let (photo, image) = (&mut closer[hidden.photo], images[hidden.photo]);
+                let reach = LIGHT_MISS * long_side(photo);
+                found |= photo.look_closer(aspect, size_m[1], image, hidden.expected, reach);
+            }
+            if !found {
+                break;
+            }
+            latest = Self::new(size_m, picture, &closer, more)?;
+            if latest.six.is_ok() {
+                photos.clone_from_slice(&closer);
+                return Ok(latest);
+            }
+        }
+        Ok(survey)
     }
 
     /// The lights that stay in place near the glass: which light of each photo each one is, as an
@@ -327,6 +376,12 @@ impl Survey {
     /// there is no clear answer.
     pub fn markers(&self) -> Result<[usize; MARKER_PATTERN_LEN], PhoneError> {
         self.six.clone()
+    }
+
+    /// The six that [`Survey::markers`] would be if no marker were hidden. One of them may be
+    /// another light, so a person has to check them.
+    pub fn likely_markers(&self) -> Option<[usize; MARKER_PATTERN_LEN]> {
+        self.likely
     }
 
     /// Measures `markers`, six different ones of [`Survey::lights`].

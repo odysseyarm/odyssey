@@ -44,9 +44,10 @@ impl Phone {
         self.invite.connection()
     }
 
-    /// Looks at one picture of the live camera.
-    pub fn look(&mut self, image: &RgbImage) -> Look {
-        self.capture.look(image)
+    /// Looks at one picture of the live camera. `again` says that it is the last one in more
+    /// detail, see [`Look::closer`].
+    pub fn look(&mut self, image: &RgbImage, again: bool) -> Look {
+        self.capture.look(image, again)
     }
 
     /// Checks a photo and keeps it. `more` are pictures from the same place, taken right after

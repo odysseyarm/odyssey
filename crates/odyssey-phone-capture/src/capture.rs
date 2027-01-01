@@ -178,13 +178,13 @@ impl Capture {
     }
 
     /// Looks at one picture of a live camera, and says what to do for a photo that is still
-    /// missing.
-    pub(crate) fn look(&mut self, image: &RgbImage) -> Look {
+    /// missing. `again` says that it is the last one in more detail, see [`Look::closer`].
+    pub(crate) fn look(&mut self, image: &RgbImage, again: bool) -> Look {
         let photos = &self.photos;
         let missing = Place::ALL
             .into_iter()
             .filter(|place| !matches!(photos[*place as usize], Some((_, Some(_)))));
-        self.live.look(&self.screen, image, missing)
+        self.live.look(&self.screen, image, again, missing)
     }
 
     /// Drops the photo from `place`, to take it again.
@@ -310,7 +310,8 @@ impl Capture {
             }
         }
         let good = self.good()?;
-        let photos = good.map(|good| good.photo.clone());
+        let mut photos = good.map(|good| good.photo.clone());
+        let images = good.map(|good| &*good.image);
         let more: Vec<(usize, Photo)> = good
             .iter()
             .enumerate()
@@ -321,7 +322,9 @@ impl Capture {
             return None;
         }
         let Target { size_m, picture } = self.screen.target();
-        let survey = match Survey::new(size_m, picture, &photos, &more) {
+        let aspect = self.screen.pattern.aspect();
+        let survey = Survey::looking_closer(size_m, picture, aspect, &mut photos, &images, &more);
+        let survey = match survey {
             Ok(survey) => survey,
             Err(error) => {
                 self.refuse(error);
@@ -331,6 +334,11 @@ impl Capture {
         let found = survey.markers();
         let choices = choices(&survey, &photos[Place::Middle as usize]);
         self.together = Some(Together { survey, choices });
+        for (slot, photo) in self.photos.iter_mut().zip(photos) {
+            if let Some((_, Some(good))) = slot {
+                good.photo = photo;
+            }
+        }
         match found {
             Ok(markers) => self.measure(markers),
             Err(error) => {
@@ -419,15 +427,22 @@ impl Capture {
             PhoneError::Markers { .. } | PhoneError::LookAlikes | PhoneError::Hidden { .. }
         );
         let only_six = outcome.choices.len() == MARKERS;
+        let likely = self.likely_markers();
         // With only six there is nothing to choose, just a question to answer.
         if unclear && (outcome.choices.len() > MARKERS || (only_six && self.all_may_be_markers())) {
             outcome.choose = true;
             if only_six {
                 outcome.chosen = (0..MARKERS).collect();
+            } else if let Some(six) = likely {
+                outcome.chosen = self.outcome(None, &six).chosen;
             }
             outcome.problem = Some(match (hidden_place(&error), only_six) {
                 (Some(place), true) => format!(
                     "A marker may be hidden in the photo from {place}, with another light in its place. If a circle isn't on a marker, take that photo again."
+                ),
+                // Another photo would show the same if that light is no marker at all.
+                (Some(place), false) if likely.is_some() => format!(
+                    "Check the six selected lights. If they are the markers, use them. If one isn't, a marker may be hidden in the photo from {place}. Take that photo again."
                 ),
                 (Some(place), false) => format!(
                     "A marker may be hidden in the photo from {place}. Take that photo again, or choose the six markers."
@@ -438,6 +453,13 @@ impl Capture {
         }
         self.outcome = Some(outcome);
         self.refusal = Some(error);
+    }
+
+    /// The six that give a calibration if no marker is hidden after all.
+    fn likely_markers(&self) -> Option<[usize; MARKERS]> {
+        let survey = &self.together.as_ref()?.survey;
+        let six = survey.likely_markers()?;
+        survey.measure(six).is_ok().then_some(six)
     }
 
     /// Whether there are six choices of one color that give a calibration.

@@ -853,6 +853,7 @@ fn run_room(seed: u64, task: Task, tally: &mut Tally) {
     let phone = Phone::new(&mut rng);
     let side = rng.random_range(0.35..0.75);
     let mut photos: Vec<Photo> = Vec::new();
+    let mut images: Vec<RgbImage> = Vec::new();
     let mut more: Vec<(usize, Photo)> = Vec::new();
     let mut middle_lights = Vec::new();
     for (shot_number, yaw) in [-side, 0.0, side].into_iter().enumerate() {
@@ -929,12 +930,20 @@ fn run_room(seed: u64, task: Task, tally: &mut Tally) {
             middle_lights.clone_from(&shot.lights);
         }
         photos.push(photo);
+        images.push(shot.photo);
     }
     if photos.len() < 3 {
         tally.refused.push("no screen".into());
         return;
     }
-    let survey = match Survey::new(room.size, picture, &photos, &more) {
+    let survey = if hide {
+        // The marker is only missing from the lights, and a closer look would find it.
+        Survey::new(room.size, picture, &photos, &more)
+    } else {
+        let (aspect, images) = (room.pattern.aspect(), images.iter().collect::<Vec<_>>());
+        Survey::looking_closer(room.size, picture, aspect, &mut photos, &images, &more)
+    };
+    let survey = match survey {
         Ok(survey) => survey,
         Err(why) => return tally.refuse(seed, &why),
     };

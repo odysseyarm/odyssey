@@ -164,55 +164,34 @@ pub fn find_lights(
     aspect: f64,
     height_m: f64,
 ) -> Vec<MarkerLight> {
-    let Some(to_pattern) = homography.try_inverse() else {
+    let Some(around) = Around::new(intrinsics, homography, aspect, height_m) else {
         return Vec::new();
     };
-    let on_screen = |pixel: Point2<f64>| {
-        let uv = apply_homography(&to_pattern, undistort_pixel(intrinsics, pixel)?)?;
-        let point = Point2::new(uv.x * aspect, uv.y);
-        in_band(point, aspect, height_m).then_some(point)
-    };
-
-    let in_picture = |pixel| {
-        let uv = undistort_pixel(intrinsics, pixel)
-            .and_then(|pixel| apply_homography(&to_pattern, pixel));
-        uv.is_some_and(|uv| (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y))
-    };
-    let gray = Gray::new(image, |[r, g, b]| (r + g + b) / 3.0);
+    let gray = Gray::new(image, mean);
     let lights_in = |levels: &Gray| -> Vec<MarkerLight> {
-        spots(levels, |pixel| on_screen(pixel).is_some())
+        spots(levels, |pixel| around.on_screen(pixel).is_some())
             .into_iter()
-            .filter_map(|spot| {
-                let shape = Shape::measure(image, levels, &gray, spot, in_picture)?;
-                let place = on_screen(shape.center)?;
-                let uv = Point2::new(place.x / aspect, place.y);
-                let px_per_m = screen_height_px(homography, uv)? / height_m;
-                let small = shape.diameter <= MAX_DIAMETER_M * px_per_m + MAX_BLUR_PX;
-                small.then(|| MarkerLight {
-                    center: shape.center,
-                    on_screen: place,
-                    diameter_px: shape.diameter,
-                    contrast: shape.contrast,
-                    flux: (shape.flux / (px_per_m * px_per_m)).ln(),
-                    tint: shape.tint,
-                })
-            })
+            .filter_map(|spot| around.light(image, levels, &gray, spot))
             .collect()
     };
     let mut lights = lights_in(&gray);
     // A strong infrared filter leaves only a faint red light, which is a third as strong in the
     // mean of the colors. JPEG keeps colors at half the resolution, so the mean comes first.
-    for light in lights_in(&Gray::new(image, |[r, _, _]| r)) {
-        let is_same = |other: &MarkerLight| {
-            (light.center - other.center).norm() <= light.diameter_px + other.diameter_px
-        };
+    for light in lights_in(&Gray::new(image, red)) {
+        let is_same = |other: &MarkerLight| light.touches(other);
         if light.tint[0] >= MIN_REDNESS && !lights.iter().any(is_same) {
             lights.push(light);
         }
     }
     lights.sort_by(|a, b| b.contrast.total_cmp(&a.contrast));
     lights.truncate(MAX_LIGHTS);
+    sort_clockwise(&mut lights, aspect);
+    lights
+}
 
+/// Sorts `lights` around a screen that is `aspect` times as wide as high, clockwise from its top
+/// left corner.
+fn sort_clockwise(lights: &mut [MarkerLight], aspect: f64) {
     let middle = Point2::new(aspect / 2.0, 0.5);
     // Angles from the top left corner, so the first light is the first one along the top.
     let start = (Point2::origin() - middle).y.atan2(-middle.x);
@@ -221,7 +200,154 @@ pub fn find_lights(
         (d.y.atan2(d.x) - start).rem_euclid(std::f64::consts::TAU)
     };
     lights.sort_by(|a, b| turn(a.on_screen).total_cmp(&turn(b.on_screen)));
-    lights
+}
+
+fn mean([r, g, b]: [f32; 3]) -> f32 {
+    (r + g + b) / 3.0
+}
+
+fn red([r, _, _]: [f32; 3]) -> f32 {
+    r
+}
+
+/// How much more red than green there is. Walls, housings and room light are about as green as
+/// they are red, so a marker stands out from them even where it isn't brighter.
+fn color([r, g, _]: [f32; 3]) -> f32 {
+    r - g
+}
+
+impl MarkerLight {
+    /// Whether this is the same light as `other` in one photo, found a second time.
+    fn touches(&self, other: &Self) -> bool {
+        (self.center - other.center).norm() <= self.diameter_px + other.diameter_px
+    }
+}
+
+impl Photo {
+    /// Looks for a marker at most `reach` pixels from `expected`, also by its color alone, which
+    /// would find too much in the whole photo. Adds it to [`lights`](Self::lights) and returns
+    /// whether there is one. `image` is the photo itself.
+    fn look_closer(
+        &mut self,
+        pattern_aspect: f64,
+        screen_height_m: f64,
+        image: &RgbImage,
+        expected: Point2<f64>,
+        reach: f64,
+    ) -> bool {
+        // All that a spot of the largest size is compared with.
+        let margin = reach.ceil() + (4 * SCALES[SCALES.len() - 1] + 6) as f64;
+        let inside = |at: f64, size: u32| (margin..f64::from(size) - margin).contains(&at);
+        if image.dimensions() != self.size_px
+            || !inside(expected.x, image.width())
+            || !inside(expected.y, image.height())
+        {
+            return false;
+        }
+        let (left, top) = ((expected.x - margin) as u32, (expected.y - margin) as u32);
+        let side = 2 * margin as u32;
+        let part = image::imageops::crop_imm(image, left, top, side, side).to_image();
+        let corner = Vector2::new(f64::from(left), f64::from(top));
+        let intrinsics = nominal_intrinsics(image.width(), image.height());
+        let Some(around) = Around::new(
+            &intrinsics,
+            &self.screen.homography,
+            pattern_aspect,
+            screen_height_m,
+        ) else {
+            return false;
+        };
+        let around = Around { corner, ..around };
+        let near = |pixel: Point2<f64>| (pixel + corner - expected).norm() <= reach;
+        let gray = Gray::new(&part, mean);
+        let found = [&gray, &Gray::new(&part, red), &Gray::new(&part, color)]
+            .into_iter()
+            .flat_map(|levels| {
+                spots(levels, near)
+                    .into_iter()
+                    .filter_map(|spot| around.light(&part, levels, &gray, spot))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|light| (light.center - expected).norm() <= reach)
+            .filter(|light| !self.lights.iter().any(|other| light.touches(other)))
+            .min_by(|a, b| {
+                let miss = |light: &MarkerLight| (light.center - expected).norm();
+                miss(a).total_cmp(&miss(b))
+            });
+        self.lights.extend(found);
+        sort_clockwise(&mut self.lights, pattern_aspect);
+        found.is_some()
+    }
+}
+
+/// Where things in a photo are on the screen and around it.
+struct Around<'a> {
+    intrinsics: &'a Intrinsics,
+    homography: &'a Matrix3<f64>,
+    to_pattern: Matrix3<f64>,
+    aspect: f64,
+    height_m: f64,
+    /// Where the part of the photo that is looked at begins, in pixels.
+    corner: Vector2<f64>,
+}
+
+impl<'a> Around<'a> {
+    fn new(
+        intrinsics: &'a Intrinsics,
+        homography: &'a Matrix3<f64>,
+        aspect: f64,
+        height_m: f64,
+    ) -> Option<Self> {
+        Some(Self {
+            intrinsics,
+            homography,
+            to_pattern: homography.try_inverse()?,
+            aspect,
+            height_m,
+            corner: Vector2::zeros(),
+        })
+    }
+
+    /// Where `pixel` is in the picture, as shares of its width and height.
+    fn in_pattern(&self, pixel: Point2<f64>) -> Option<Point2<f64>> {
+        let pixel = undistort_pixel(self.intrinsics, pixel + self.corner)?;
+        apply_homography(&self.to_pattern, pixel)
+    }
+
+    /// Where `pixel` is on the screen's plane in screen heights, if markers sit there.
+    fn on_screen(&self, pixel: Point2<f64>) -> Option<Point2<f64>> {
+        let uv = self.in_pattern(pixel)?;
+        let point = Point2::new(uv.x * self.aspect, uv.y);
+        in_band(point, self.aspect, self.height_m).then_some(point)
+    }
+
+    /// `spot` of `levels` as a light, if it is small enough and stands out.
+    /// `gray` has the mean of the colors of `image`.
+    fn light(
+        &self,
+        image: &RgbImage,
+        levels: &Gray,
+        gray: &Gray,
+        spot: Spot,
+    ) -> Option<MarkerLight> {
+        let in_picture = |pixel| {
+            self.in_pattern(pixel)
+                .is_some_and(|uv| (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y))
+        };
+        let shape = Shape::measure(image, levels, gray, spot, in_picture)?;
+        let place = self.on_screen(shape.center)?;
+        let uv = Point2::new(place.x / self.aspect, place.y);
+        let px_per_m = screen_height_px(self.homography, uv)? / self.height_m;
+        let small = shape.diameter <= MAX_DIAMETER_M * px_per_m + MAX_BLUR_PX;
+        small.then(|| MarkerLight {
+            center: shape.center + self.corner,
+            on_screen: place,
+            diameter_px: shape.diameter,
+            contrast: shape.contrast,
+            flux: (shape.flux / (px_per_m * px_per_m)).ln(),
+            tint: shape.tint,
+        })
+    }
 }
 
 /// Whether `p`, in screen heights, lies in the band around the screen where markers sit.
@@ -465,7 +591,9 @@ impl Shape {
         // An overexposed middle is white, and compression spreads the rim's color over it, so
         // only the sum over all of the light keeps the color.
         let mut around = [0; 3].map(|_: i32| Vec::with_capacity(ring.len()));
-        for &(x, y) in &ring {
+        // A light only adds to what is behind it, so that can't be brighter than the light.
+        let most = peak_of(mean);
+        for &(x, y) in ring.iter().filter(|&&(x, y)| mean.at(x, y) <= most) {
             let Rgb(pixel) = image.get_pixel(x as u32, y as u32);
             for (levels, &level) in around.iter_mut().zip(pixel) {
                 levels.push(f64::from(level));
