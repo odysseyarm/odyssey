@@ -18,7 +18,7 @@ use super::accessory_info::{assign, forget, pair};
 use super::apps::AppUse;
 use super::device::HubDevice;
 use super::error::{HubError, Task};
-use super::shot_delays::ShotDelays;
+use super::shot_lookbacks::ShotLookbacks;
 use super::task_sender::TaskSender;
 use crate::accessories::{AccessoryRadios, MarkerDemand, MarkerDemandGuard};
 use crate::accessory_store::AccessoryStore;
@@ -48,7 +48,7 @@ pub struct HubService {
     pub(crate) screen_calibrations: ScreenCalibrations,
     pub(crate) screen_groups: ScreenGroupStore,
 
-    pub(crate) shot_delays: ShotDelays,
+    pub(crate) shot_lookbacks: ShotLookbacks,
 
     pub(crate) accessories: AccessoryStore,
     /// What the accessory manager works with, and whether each is connected. Only the manager writes

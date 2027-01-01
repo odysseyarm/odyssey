@@ -125,7 +125,7 @@ impl ZeroView {
         let sample = closest_sample(
             &self.history,
             uuid,
-            controls.read(cx).state.shot_delay_ms(),
+            controls.read(cx).state.shot_lookback_ms(),
             impact_timestamp,
         );
         controls.update(cx, |controls, cx| {

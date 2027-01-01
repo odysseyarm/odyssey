@@ -8,7 +8,7 @@ mod device_state;
 mod device_sync;
 mod history;
 mod readiness;
-mod shot_delay_control;
+mod shot_lookback_control;
 mod target;
 mod tracker_choice;
 mod when;

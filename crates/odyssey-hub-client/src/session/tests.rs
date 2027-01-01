@@ -19,13 +19,13 @@ struct Hub(Arc<Mutex<HubState>>);
 #[derive(Default)]
 struct HubState {
     too_old: bool,
-    shot_delay_ms: u32,
+    shot_lookback_ms: u32,
     saved: usize,
     /// The open streams. Dropping them ends the session's connection.
     devices: Option<Sender<proto::DeviceListReply>>,
     screens: Option<Sender<proto::ScreenListReply>>,
     events: Option<Sender<proto::Event>>,
-    delays: Option<Sender<proto::GetShotDelayReply>>,
+    lookbacks: Option<Sender<proto::GetShotDelayReply>>,
 }
 
 /// Opens a stream that begins with `first`.
@@ -131,8 +131,8 @@ service! {
         _: tonic::Request<proto::SubscribeShotDelayRequest>,
     ) -> Result<Response<Stream<proto::GetShotDelayReply>>, Status> {
         let mut state = self.state();
-        let delay_ms = state.shot_delay_ms;
-        Ok(open(&mut state.delays, Some(proto::GetShotDelayReply { delay_ms })))
+        let delay_ms = state.shot_lookback_ms;
+        Ok(open(&mut state.lookbacks, Some(proto::GetShotDelayReply { delay_ms })))
     }
 
     async fn save_zero(
@@ -198,7 +198,7 @@ impl Hub {
         state.devices = None;
         state.screens = None;
         state.events = None;
-        state.delays = None;
+        state.lookbacks = None;
     }
 }
 
@@ -360,7 +360,7 @@ fn a_game_that_stalls_loses_only_old_aims() {
 #[test]
 fn a_shot_has_the_aim_from_when_the_trigger_broke() {
     let hub = Hub::default();
-    hub.state().shot_delay_ms = 20;
+    hub.state().shot_lookback_ms = 20;
     let mut game = Game::connected(hub);
     game.hub.impact(50_000);
     let shot = game.next_event();
@@ -372,7 +372,7 @@ fn a_shot_has_the_aim_from_when_the_trigger_broke() {
     for timestamp in (10_000..=50_000).step_by(10_000) {
         game.hub.aim(timestamp);
     }
-    // The delay can arrive after the first shots.
+    // The lookback can arrive after the first shots.
     wait_until(|| {
         game.hub.impact(50_000);
         let SessionEvent::Shot {
@@ -510,14 +510,14 @@ fn a_shot_needs_an_aim_from_about_the_same_time() {
 
 #[test]
 fn a_shot_is_scored_at_the_trigger_break() {
-    for (latest, impact, delay_ms, want) in [
+    for (latest, impact, lookback_ms, want) in [
         (Some(90_000), 100_000, 20, 80_000),
         (Some(90_000), ACCESSORY_TIMESTAMP, 20, 70_000),
         (Some(5), 1_000, 2, u32::MAX - 999),
         (None, 100_000, 0, 100_000),
     ] {
         assert_eq!(
-            shot_timestamp(latest, impact, delay_ms),
+            shot_timestamp(latest, impact, lookback_ms),
             want,
             "{latest:?} {impact}"
         );

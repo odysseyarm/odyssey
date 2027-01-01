@@ -171,19 +171,19 @@ namespace OdysseyArm.HubClient
             });
         }
 
-        /// <summary>Streams shot-delay updates from device.</summary>
+        /// <summary>Streams shot-lookback updates from device.</summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
-        public Task SubscribeShotDelay(uniffi.Device device, ChannelWriter<(ushort?, uniffi.ClientException?)> channelWriter)
+        public Task SubscribeShotLookback(uniffi.Device device, ChannelWriter<(ushort?, uniffi.ClientException?)> channelWriter)
         {
             return Task.Run(async () =>
             {
                 try
                 {
-                    using var stream = await _inner.SubscribeShotDelay(device);
+                    using var stream = await _inner.SubscribeShotLookback(device);
                     while (true)
                     {
-                        var delay = await stream.Next();
-                        await channelWriter.WriteAsync((delay, null));
+                        var lookback = await stream.Next();
+                        await channelWriter.WriteAsync((lookback, null));
                     }
                 }
                 catch (uniffi.ClientException error)
@@ -238,32 +238,32 @@ namespace OdysseyArm.HubClient
             return _inner.SaveZero(device);
         }
 
-        /// <summary>Resets device shot delay.</summary>
+        /// <summary>Resets device shot lookback.</summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
-        public Task<ushort> ResetShotDelay(uniffi.Device device)
+        public Task<ushort> ResetShotLookback(uniffi.Device device)
         {
-            return _inner.ResetShotDelay(device);
+            return _inner.ResetShotLookback(device);
         }
 
-        /// <summary>Gets device shot delay.</summary>
+        /// <summary>Gets device shot lookback.</summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
-        public Task<ushort> GetShotDelay(uniffi.Device device)
+        public Task<ushort> GetShotLookback(uniffi.Device device)
         {
-            return _inner.GetShotDelay(device);
+            return _inner.GetShotLookback(device);
         }
 
-        /// <summary>Sets device shot delay in milliseconds.</summary>
+        /// <summary>Sets device shot lookback in milliseconds.</summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
-        public Task SetShotDelay(uniffi.Device device, ushort delay_ms)
+        public Task SetShotLookback(uniffi.Device device, ushort lookback_ms)
         {
-            return _inner.SetShotDelay(device, delay_ms);
+            return _inner.SetShotLookback(device, lookback_ms);
         }
 
-        /// <summary>Saves device shot delay.</summary>
+        /// <summary>Saves device shot lookback.</summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
-        public Task SaveShotDelay(uniffi.Device device)
+        public Task SaveShotLookback(uniffi.Device device)
         {
-            return _inner.SaveShotDelay(device);
+            return _inner.SaveShotLookback(device);
         }
 
         /// <summary>Gets screen information by ID.</summary>

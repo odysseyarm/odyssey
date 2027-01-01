@@ -25,7 +25,7 @@ Both end in the same functions. The code behind the socket (`rpc` in `odyssey-hu
 - **A call names what it changes and carries only that.** `AssignAccessory` has an address and what the accessory belongs to. `MoveTrackers` has the trackers to move, and the others stay.
 - **No call takes back a list that the app read.** Between reading and sending, another app may have changed something, which the old list would undo. An app made with an older SDK also doesn't know the newer fields, and would erase them.
 - **The hub applies the change to its newest state,** saves it and then sends the new list to everyone. One place in the hub does this for each kind of state, such as `AccessoryStore` and `ScreenGroupStore`.
-- **A change is saved right away,** unless people try values before they keep them, as with a zero or the shot delay. Those have a `Save…` call of their own.
+- **A change is saved right away,** unless people try values before they keep them, as with a zero or the shot lookback. Those have a `Save…` call of their own.
 - **A call that can't do what was asked says so.** It doesn't do something similar instead. `NOT_FOUND` means that what the call names isn't there, `INVALID_ARGUMENT` that the request can never work, and `FAILED_PRECONDITION` that it can't work now. If an app should react to a failure in its own way, add a `FailureReason`, so that it doesn't have to read the text.
 
 ## Public or internal

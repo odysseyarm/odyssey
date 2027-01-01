@@ -38,7 +38,7 @@ impl DevicesView {
             });
         let mut rows: Vec<AnyElement> = self.screen_row(uuid, notice, p, cx).into_iter().collect();
 
-        let changes = ["change-sight-offset", "change-shot-delay"].map(|id| {
+        let changes = ["change-sight-offset", "change-shot-lookback"].map(|id| {
             let change = button(id, "Change", ButtonKind::Secondary, p).small();
             self.zeroes(change, uuid, cx)
         });

@@ -27,7 +27,7 @@ fn open_zero(cx: &mut TestAppContext) -> WindowHandle<ZeroView> {
             connect(zero, true, window, cx);
             zero.controls[&TRACKER].update(cx, |controls, _| {
                 controls.settings_pending = false;
-                controls.delay_loaded = true;
+                controls.lookback_loaded = true;
             });
         })
         .expect("test window open");
@@ -70,7 +70,7 @@ fn nothing_in_the_panel_moves_when_the_tracker_or_its_zero_changes(cx: &mut Test
                 "zero-undo",
                 "zero-reset",
                 "zero-clear",
-                "zero-delay-set",
+                "zero-lookback-set",
             ]
             .map(|id| window.find(id).bounds())
             .into()

@@ -24,7 +24,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - A dongle is called after the tracker it is paired with, for example "Dongle for Left gun". Before, it was called by its serial number, which is on its page now.
 - Devices shows each tracker, dongle and accessory as a tile with its picture, how it is connected, its battery and any problem. Select one to open its settings and its firmware. Before, a dongle was spread over a firmware card, a connection card and the pairing page.
 - With more than five trackers, Devices lists them one per line with their screen, exposure, battery and connection. Trackers with a problem or a low battery come first, and you can search the list or show one screen. **Pictures** shows them as tiles instead.
-- A tracker's page has its name, its screen, its exposure, and its sight offset and shot delay. You can change the name while the tracker is connected through a dongle, too. The camera preview opens from there too. **Show details** has the rest: camera and shot detection, and its pairings.
+- A tracker's page has its name, its screen, its exposure, and its sight offset and shot lookback. You can change the name while the tracker is connected through a dongle, too. The camera preview opens from there too. **Show details** has the rest: camera and shot detection, and its pairings.
 - To change several trackers at once, tick them on Devices and choose a screen or where their exposure comes from. **Undo** puts each one back to what it had.
 - With more than five trackers, the lists in Home and Zero tracker have a search, scroll in their own space and keep the chosen tracker at the top.
 - USB diagnostics moved from Devices to Settings. Devices links to them when nothing is connected. Settings also shows when a newer Odyssey app is available.
@@ -38,7 +38,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Pages and panels show a thin scrollbar while you scroll, when you point at the right edge, and for a moment when there is more below.
 - These steps no longer ask first. They happen right away and offer **Undo**: moving trackers, restoring an earlier calibration, calibrating a screen again, removing a zero, and going back to the zero you last saved. A tracker can disconnect and come back before you undo a change to its zero.
 - Zero tracker closes without asking when a zero isn't saved. Home then says so and has a **Go back** button. The zero stays in use until you close the app.
-- Zero tracker keeps every button in its place. Before, they moved whenever the tracker lost or found the screen, and after each zero. **Save zero**, **Undo**, **Go back to saved zero** and **Remove zero** are together under the zero button, and the sight offset and shot delay are below them.
+- Zero tracker keeps every button in its place. Before, they moved whenever the tracker lost or found the screen, and after each zero. **Save zero**, **Undo**, **Go back to saved zero** and **Remove zero** are together under the zero button, and the sight offset and shot lookback are below them.
 - The sight offset drawing on Zero tracker shows the tracker mounted on a pistol, with the distances to your line of sight. Drag it to look from another side. While you edit the sight offset, the drawing follows the numbers you type.
 - The trackers on the same screens share one exposure and gain. Change them with **Edit exposure** in a card's menu on Screens, which needs no tracker, or in a tracker's settings. Trackers that aren't connected get them when they connect.
 - Screens with high-power markers start with 500 µs and gain 1, because these markers are too bright for a tracker's usual exposure. Screens you already calibrated get it too, unless you set an exposure for them. Trackers with a custom or auto exposure keep it.
@@ -46,7 +46,8 @@ This file records user-visible changes in each release. The format follows [Keep
 - Groups and exposures from earlier nightly builds carry over, and trackers stay in the group they used. Screens that shared a group stay together unless they look the same to a tracker. **Group screens** and **Edit** are gone. Select **Switch to automatic** on a group you made to let Odyssey decide instead.
 - With more than one screen, Home shows which one each tracker is on. It also marks trackers with a custom or auto exposure.
 - The exposure of an ATS Lite1 is at the top of its settings, and its buttons show there whether a change worked. Opening or reloading the camera settings no longer discards an exposure you typed.
-- A tracker's settings show its sight offset and shot delay. **Change** opens Zero tracker for that tracker.
+- A tracker's settings show its sight offset and shot lookback. **Change** opens Zero tracker for that tracker.
+- **Shot delay** is now called **Shot lookback**, and works as before. For each shot, Odyssey reads your aim from that many milliseconds earlier.
 - The light, noise and area thresholds are under **Marker detection** in a tracker's **Details**. These settings stay open when you click somewhere else.
 - The camera and shot detection settings of a tracker come first in its **Details**, with **Save tracker settings** and **Try without saving** after the fields.
 - Calibration shows which screens already have a calibration.
@@ -96,7 +97,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Esc goes back on every step of a calibration. Before, it could do nothing after you selected a button.
 - Tracking starts with one of the six markers covered, turned off or out of the camera's view. This works when only one screen is calibrated, and only while the camera sees nothing else bright, such as a lamp or a reflection. Before, tracking didn't start until all six were in view.
 - Odyssey starts on Windows computers without the Visual C++ runtime. Before, Windows showed an error that `VCRUNTIME140.dll` was not found.
-- Zero tracker uses the right aim for shot delays longer than about 0.7 seconds. Before, Odyssey didn't keep the aim for long enough and took one from too close to the shot.
+- Zero tracker uses the right aim for shot lookbacks longer than about 0.7 seconds. Before, Odyssey didn't keep the aim for long enough and took one from too close to the shot.
 - A marker that moved after calibration no longer pulls the aim to one side. Odyssey leaves it out while the other five still fit together. Before, one marker that moved 2 cm could put the aim about half a centimeter off. The aim also stays steady when several markers are a few millimeters from where they were calibrated. If your aim is off by the same amount everywhere, calibrate the screen again.
 - With one screen above another, a tracker now switches between them when you aim from one to the other. Before, it stayed on the first one. When the two are close together, it also takes one for the other much less often.
 - **Set up dongle** no longer stops with "No unique factory DFU serial port was found on the selected USB port" on some Windows computers, depending on which USB port the dongle was plugged into.
@@ -153,7 +154,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Saving the zero of one tracker no longer changes the saved zeros of your other trackers. Before, it also saved zeros you had only tried, and deleted the saved zero of a tracker whose zero you had removed.
 - A zero taken from a shot stays right when Odyssey corrects a marker or the camera afterwards. Before, that correction started from where the tracker pointed after the recoil, so the aim could move.
 - Removing a tracker's zero keeps its sight offset for the next zero. Before, zeroing again used the assumed sight offset instead of the one you had set, so the aim was off at other distances.
-- Saved zeros and shot delays are no longer lost when Odyssey or the computer stops while saving. If the file with them is damaged, saving now fails instead of replacing it.
+- Saved zeros and shot lookbacks are no longer lost when Odyssey or the computer stops while saving. If the file with them is damaged, saving now fails instead of replacing it.
 - A shot magazine or MantisX stays connected when a dongle needs more than one try to connect to it. Before, the failed try ended the good connection, again and again.
 - A shot magazine or MantisX that you switch off no longer stays shown as **Connected** when it uses this computer's Bluetooth, and it connects again when you switch it on. Before, its shots didn't count until you restarted Odyssey.
 - Accessories on this computer's Bluetooth connect again after a brief Bluetooth fault. Before, some stayed disconnected until you restarted Odyssey.
@@ -203,7 +204,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Choices that a newer version of Odyssey saved in `ui_state.json` are still there after you use this version for a while.
 - When you press **Pair** again and the tracker or dongle doesn't answer, Odyssey still tells you how the pairing that was already running ends. Before, it never said.
 - Pairing a tracker or removing its pairings no longer shows an error when the tracker takes longer than two seconds to answer.
-- A shot delay that you change twice in quick succession keeps the second value. Before, the first one could come back while the tracker was busy.
+- A shot lookback that you change twice in quick succession keeps the second value. Before, the first one could come back while the tracker was busy.
 - A tracker that you rename over its USB cable shows the new name when it comes back over Bluetooth, also when Odyssey can't read the name from it, such as when it needs an update first. Before, some trackers showed the old name or none.
 - Devices no longer says that nothing is paired with a dongle after the dongle failed to list its pairings once. It keeps showing the ones it knew.
 - Calibration's Setup page names the size it uses. When you typed a size after measuring by hand, it said that it uses the measurement. For a projector, it always said that the camera measures the picture.

@@ -13,7 +13,7 @@ This release changes every callback. [What to change in your app](#what-to-chang
 - `client_get_screen_list` gets every calibrated screen with its corners, and `client_subscribe_screen_list` also calls back when a screen is calibrated later. They need an Odyssey Desktop newer than 0.7.5. With an older one they fail with `DESKTOP_TOO_OLD`, so call `client_get_screen_info_by_id` for each screen instead.
 - Every failed call says why in an `ohc_Error`: `kind` for your code, the gRPC `code`, and `message` for a log. New kinds tell you when your app can do something about it: `DESKTOP_TOO_OLD`, `DEVICE_GONE`, `DEVICE_NOT_CONNECTED`, `SHARED_EXPOSURE` and `INVALID_ARGUMENT`. The Errors page of the SDK docs says what to do about each.
 - `ohc_DeviceGate` has three new values. `NO_USB_PERMISSION` means that a device is plugged in but Linux doesn't let the user open it, and `USB_IN_USE` that another program uses it. An Odyssey Desktop newer than 0.7.5 lists such a device with one of them. Before, it didn't list the device at all. `DONGLE_UPDATE_REQUIRED` means that the dongle that the device uses needs a firmware update, not the device.
-- `client_save_zero` and `client_save_shot_delay` keep a zero and a shot delay after a restart of Odyssey Desktop.
+- `client_save_zero` and `client_save_shot_lookback` keep a zero and a shot lookback after a restart of Odyssey Desktop.
 - `client_close` ends every request and subscription of a client.
 - `client_get_accessory_map` and `client_subscribe_accessory_map` read the accessories that the user added. `client_assign_accessory` has one belong to a device or a screen, and `client_forget_accessory` forgets one. Both need an Odyssey Desktop newer than 0.7.5. `client_write_vendor` sends a vendor packet to a device.
 - `BATTERY_EVENT` has the battery level of a device.
@@ -25,6 +25,7 @@ This release changes every callback. [What to change in your app](#what-to-chang
 - **Breaking:** Callbacks get your pointer as `void *`, and a `const ohc_Error *` that is null when the call worked. `OHC_CLIENT_ERROR_NONE` is gone. Events, screens and lists come as `const` pointers that are valid until the callback returns.
 - **Breaking:** Each subscribe call returns an `ohc_Subscription`. End that one subscription with `subscription_free`.
 - **Breaking:** `client_start_stream` is now `client_subscribe_events`, like the other subscribe calls.
+- **Breaking:** The shot delay is now called the shot lookback, as in Odyssey Desktop. `client_get_shot_delay` is now `client_get_shot_lookback`, and the calls that set, reset and subscribe to it are renamed the same way. They work with older versions of Odyssey Desktop too.
 - **Breaking:** `client_zero` takes the sight offset as a pointer. With null, the device keeps the sight offset that the user measured, which needs an Odyssey Desktop newer than 0.7.5. It also takes the `ohc_TrackingEvent` that your app checked the aim with, or null to use where the device is now.
 - **Breaking:** The callbacks of `client_zero` and `client_reset_zero` get an `ohc_ZeroOutcome` after the error: `DONE`, or `NO_AIM` when the device can't see a calibrated screen. Before, your app had to wait for the `ZERO_RESULT` event, which still arrives. Odyssey Desktop 0.7.5 and earlier only send the event, and the outcome is `UNKNOWN` with them.
 - **Breaking:** `ohc_Device` has no `auto_transport` anymore. It was true for every tracker that Odyssey Desktop can use, because each one picks between USB and Bluetooth on its own. `transport` still says which one it uses.
@@ -61,6 +62,7 @@ This release changes every callback. [What to change in your app](#what-to-chang
 4. Read events and screens through the pointer, `event->tag` instead of `event.tag`. Copy what you need after the callback returns.
 5. Rename `client_start_stream` to `client_subscribe_events`. Keep the `ohc_Subscription` that each subscribe call returns, and pass it to `subscription_free` where you called `client_stop_stream`. Its callback still gets a last call, with `STREAM_END`.
 6. In calls of `client_zero`, pass a pointer to the sight offset, and null for the tracking event. Add the `outcome` argument to the callbacks of `client_zero` and `client_reset_zero`.
+7. In the names of calls, replace `shot_delay` with `shot_lookback`.
 
 ### Fixed
 

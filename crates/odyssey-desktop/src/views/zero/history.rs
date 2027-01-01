@@ -17,8 +17,8 @@ use super::ZeroView;
 use crate::hub::Hub;
 use crate::runtime;
 
-/// Events kept per device: more than the longest shot delay, 1023 ms. A tracker makes one for each
-/// motion message, up to 1000 a second, and for each camera frame, 180 a second.
+/// Events kept per device: more than the longest shot lookback, 1023 ms. A tracker makes one for
+/// each motion message, up to 1000 a second, and for each camera frame, 180 a second.
 const TRACKING_HISTORY_CAP: usize = 2048;
 
 /// Milliseconds to the microseconds of the device's timestamps.
@@ -122,20 +122,20 @@ pub(super) fn follow_tracking(
 ///
 /// `impact_timestamp` is the shot's own device timestamp. Without one (a zero
 /// by key press), or with the `u32::MAX` sentinel that accessories report, the
-/// shot is taken to be `shot_delay_ms` before the newest sample, which is at
+/// shot is taken to be `shot_lookback_ms` before the newest sample, which is at
 /// most one sample interval stale.
 pub(super) fn closest_sample(
     history: &HistoryByDevice,
     uuid: [u8; 6],
-    shot_delay_ms: u16,
+    shot_lookback_ms: u16,
     impact_timestamp: Option<u32>,
 ) -> Option<TrackingEvent> {
     let device_history = history.get(&uuid)?;
-    let shot_delay_us = u32::from(shot_delay_ms) * MICROS_PER_MILLI;
+    let shot_lookback_us = u32::from(shot_lookback_ms) * MICROS_PER_MILLI;
     let lookup_timestamp = match impact_timestamp {
-        Some(timestamp) if timestamp != u32::MAX => timestamp.wrapping_sub(shot_delay_us),
+        Some(timestamp) if timestamp != u32::MAX => timestamp.wrapping_sub(shot_lookback_us),
         _ => device_history.latest().map_or(u32::MAX, |latest| {
-            latest.timestamp.wrapping_sub(shot_delay_us)
+            latest.timestamp.wrapping_sub(shot_lookback_us)
         }),
     };
     device_history.get_closest(lookup_timestamp)

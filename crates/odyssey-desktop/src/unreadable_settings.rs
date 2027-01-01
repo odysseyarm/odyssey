@@ -64,7 +64,7 @@ fn is_damaged(file: &UnreadableConfig) -> bool {
 
 fn file_label(file: ConfigFile) -> String {
     match file {
-        ConfigFile::ShotDelays => "Shot delays".into(),
+        ConfigFile::ShotLookbacks => "Shot lookbacks".into(),
         ConfigFile::Zeros => "Zeros".into(),
         ConfigFile::SightOffsets => "Sight offsets".into(),
         ConfigFile::ScreenCalibration(id) => format!("Calibration of {}", screen_label(id)),

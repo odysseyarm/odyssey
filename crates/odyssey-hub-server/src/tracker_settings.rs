@@ -3,7 +3,7 @@
 
 use nalgebra::Translation3;
 use odyssey_hub_common::config::{
-    ConfigError, SavedZero, device_shot_delay_save_async, device_shot_delays_async,
+    ConfigError, SavedZero, device_shot_lookback_save_async, device_shot_lookbacks_async,
     sight_offset_save_async, sight_offsets_async, zero_save_async, zeros_async,
 };
 
@@ -52,22 +52,22 @@ pub(crate) async fn save_sight_offset(
 }
 
 /// In milliseconds.
-pub(crate) async fn saved_shot_delay(uuid: [u8; 6]) -> Option<u16> {
+pub(crate) async fn saved_shot_lookback(uuid: [u8; 6]) -> Option<u16> {
     if !persists(uuid) {
         return None;
     }
-    device_shot_delays_async()
+    device_shot_lookbacks_async()
         .await
         .into_value()
         .get(&uuid)
         .copied()
 }
 
-pub(crate) async fn save_shot_delay(uuid: [u8; 6], ms: u16) -> Result<(), ConfigError> {
+pub(crate) async fn save_shot_lookback(uuid: [u8; 6], ms: u16) -> Result<(), ConfigError> {
     if !persists(uuid) {
         return Ok(());
     }
-    device_shot_delay_save_async(uuid, ms).await
+    device_shot_lookback_save_async(uuid, ms).await
 }
 
 #[cfg(all(test, feature = "sim"))]
@@ -111,20 +111,20 @@ mod tests {
         let sight_offset = Translation3::new(0.0, 0.05, 0.0);
         for uuid in [real, simulated] {
             save_zero(uuid, Some(zero.clone())).await.unwrap();
-            save_shot_delay(uuid, 20).await.unwrap();
+            save_shot_lookback(uuid, 20).await.unwrap();
         }
         assert_eq!(
             zeros_async().await.into_value(),
             HashMap::from([(real, zero.clone())])
         );
         assert_eq!(
-            device_shot_delays_async().await.into_value(),
+            device_shot_lookbacks_async().await.into_value(),
             HashMap::from([(real, 20)])
         );
         assert_eq!(saved_zero(real).await, Some(zero));
         assert_eq!(saved_zero(simulated).await, None);
-        assert_eq!(saved_shot_delay(real).await, Some(20));
-        assert_eq!(saved_shot_delay(simulated).await, None);
+        assert_eq!(saved_shot_lookback(real).await, Some(20));
+        assert_eq!(saved_shot_lookback(simulated).await, None);
 
         for uuid in [real, simulated] {
             save_zero(uuid, None).await.unwrap();

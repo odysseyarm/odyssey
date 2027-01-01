@@ -1,4 +1,4 @@
-//! Settings files in the user config directory: per-tracker shot delays and zeros, screen
+//! Settings files in the user config directory: per-tracker shot lookbacks and zeros, screen
 //! calibrations, the accessory map, and Desktop UI state.
 //!
 //! Loaders fall back to defaults when a file is missing or corrupt, and report a corrupt file
@@ -27,7 +27,8 @@ pub use screen_groups::{
 
 const ZEROS_FILE: &str = "device_offsets.json";
 const SIGHT_OFFSETS_FILE: &str = "sight_offsets.json";
-const SHOT_DELAYS_FILE: &str = "device_shot_delays.json";
+// The shot lookback was called shot delay, and saved values are still in this file.
+const SHOT_LOOKBACKS_FILE: &str = "device_shot_delays.json";
 const ACCESSORY_MAP_FILE: &str = "accessory_map.json";
 
 pub const APP_INFO: AppInfo = AppInfo {
@@ -103,7 +104,7 @@ pub enum UnreadableReason {
 /// What is in a settings file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigFile {
-    ShotDelays,
+    ShotLookbacks,
     Zeros,
     SightOffsets,
     ScreenCalibration(ScreenId),
@@ -525,8 +526,8 @@ fn stage_file(path: &Path, contents: &[u8]) -> std::io::Result<tempfile::NamedTe
     Ok(temporary)
 }
 
-pub async fn device_shot_delays_async() -> ConfigLoadResult<HashMap<[u8; 6], u16>> {
-    load_tracker_entries(SHOT_DELAYS_FILE).await
+pub async fn device_shot_lookbacks_async() -> ConfigLoadResult<HashMap<[u8; 6], u16>> {
+    load_tracker_entries(SHOT_LOOKBACKS_FILE).await
 }
 
 /// Loads a file with one entry per tracker or accessory.
@@ -546,14 +547,17 @@ async fn load_tracker_entries<T: serde::de::DeserializeOwned>(
     .await
 }
 
-/// Saves the shot delay of one tracker, in milliseconds, keeping the other saved delays.
+/// Saves the shot lookback of one tracker, in milliseconds, keeping the other saved lookbacks.
 ///
 /// # Errors
-/// Returns an error if the config directory is unavailable, the saved delays can't be read, or
+/// Returns an error if the config directory is unavailable, the saved lookbacks can't be read, or
 /// writing the file fails.
-pub async fn device_shot_delay_save_async(uuid: [u8; 6], delay: u16) -> Result<(), ConfigError> {
-    let path = config_root()?.join(SHOT_DELAYS_FILE);
-    tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, Some(delay))).await??;
+pub async fn device_shot_lookback_save_async(
+    uuid: [u8; 6],
+    lookback: u16,
+) -> Result<(), ConfigError> {
+    let path = config_root()?.join(SHOT_LOOKBACKS_FILE);
+    tokio::task::spawn_blocking(move || save_tracker_entry(&path, uuid, Some(lookback))).await??;
     Ok(())
 }
 

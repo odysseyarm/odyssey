@@ -10,7 +10,7 @@ mod device;
 mod error;
 mod screen_groups;
 mod service;
-mod shot_delays;
+mod shot_lookbacks;
 mod task_sender;
 
 pub(crate) use apps::AppUse;
@@ -22,4 +22,4 @@ pub use error::{DeviceFailure, HubError};
 pub(crate) use service::tests::hub;
 pub(crate) use service::updates;
 pub use service::{HubService, MarkerHold};
-pub(crate) use shot_delays::ShotDelays;
+pub(crate) use shot_lookbacks::ShotLookbacks;

@@ -5,7 +5,7 @@
 
 use crate::workspace::Alignment;
 
-pub(super) const MAX_SHOT_DELAY_MS: u16 = 1023;
+pub(super) const MAX_SHOT_LOOKBACK_MS: u16 = 1023;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Operation {
@@ -84,8 +84,8 @@ pub(super) struct DeviceState {
     pub(super) zeroing_shots: ZeroingShots,
     /// The state that a reset or removal replaced, while it can be undone.
     replaced: Option<Replaced>,
-    shot_delay: u16,
-    shot_delay_revision: u64,
+    shot_lookback: u16,
+    shot_lookback_revision: u64,
 }
 
 impl DeviceState {
@@ -99,8 +99,8 @@ impl DeviceState {
             done: None,
             zeroing_shots: ZeroingShots::None,
             replaced: None,
-            shot_delay: 0,
-            shot_delay_revision: 0,
+            shot_lookback: 0,
+            shot_lookback_revision: 0,
         }
     }
 
@@ -178,17 +178,17 @@ impl DeviceState {
         self.unsaved || self.unknown || self.pending.is_some()
     }
 
-    pub(super) fn shot_delay_ms(&self) -> u16 {
-        self.shot_delay
+    pub(super) fn shot_lookback_ms(&self) -> u16 {
+        self.shot_lookback
     }
 
-    pub(super) fn set_shot_delay_ms(&mut self, delay_ms: u16) {
-        self.shot_delay = delay_ms;
-        self.shot_delay_revision = self.shot_delay_revision.wrapping_add(1);
+    pub(super) fn set_shot_lookback_ms(&mut self, lookback_ms: u16) {
+        self.shot_lookback = lookback_ms;
+        self.shot_lookback_revision = self.shot_lookback_revision.wrapping_add(1);
     }
 
-    pub(super) fn shot_delay_revision(&self) -> u64 {
-        self.shot_delay_revision
+    pub(super) fn shot_lookback_revision(&self) -> u64 {
+        self.shot_lookback_revision
     }
 }
 

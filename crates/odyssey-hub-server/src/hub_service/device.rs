@@ -18,10 +18,10 @@ use super::task_sender::TaskSender;
 use crate::device_tasks::image_stream::ImageFrames;
 use crate::device_tasks::{DeviceTaskMessage, DongleTaskMessage, ImpactSetting};
 
-/// Shot delay a device falls back to when reset.
-const DEFAULT_SHOT_DELAY_MS: u16 = 0;
+/// Shot lookback a device falls back to when reset.
+const DEFAULT_SHOT_LOOKBACK_MS: u16 = 0;
 
-/// One device of the hub. Every call fails while it isn't connected, except for the shot delay.
+/// One device of the hub. Every call fails while it isn't connected, except for the shot lookback.
 #[derive(Clone, Debug)]
 pub struct HubDevice {
     hub: HubService,
@@ -104,37 +104,37 @@ impl HubDevice {
             .await
     }
 
-    /// The shot delay in milliseconds.
-    pub async fn shot_delay(&self) -> u16 {
-        if let Some(ms) = self.hub.shot_delays.get(self.uuid) {
+    /// The shot lookback in milliseconds.
+    pub async fn shot_lookback(&self) -> u16 {
+        if let Some(ms) = self.hub.shot_lookbacks.get(self.uuid) {
             return ms;
         }
-        crate::tracker_settings::saved_shot_delay(self.uuid)
+        crate::tracker_settings::saved_shot_lookback(self.uuid)
             .await
-            .unwrap_or(DEFAULT_SHOT_DELAY_MS)
+            .unwrap_or(DEFAULT_SHOT_LOOKBACK_MS)
     }
 
-    pub(crate) async fn watch_shot_delay(&self) -> watch::Receiver<u16> {
-        let current = self.shot_delay().await;
-        self.hub.shot_delays.subscribe(self.uuid, current)
+    pub(crate) async fn watch_shot_lookback(&self) -> watch::Receiver<u16> {
+        let current = self.shot_lookback().await;
+        self.hub.shot_lookbacks.subscribe(self.uuid, current)
     }
 
-    /// Uses a shot delay until the hub closes. [`Self::save_shot_delay`] keeps it.
-    pub fn set_shot_delay(&self, ms: u16) {
-        self.hub.shot_delays.set(self.uuid, ms);
+    /// Uses a shot lookback until the hub closes. [`Self::save_shot_lookback`] keeps it.
+    pub fn set_shot_lookback(&self, ms: u16) {
+        self.hub.shot_lookbacks.set(self.uuid, ms);
     }
 
-    /// Uses the default shot delay, and returns it.
-    pub fn reset_shot_delay(&self) -> u16 {
-        self.set_shot_delay(DEFAULT_SHOT_DELAY_MS);
-        DEFAULT_SHOT_DELAY_MS
+    /// Uses the default shot lookback, and returns it.
+    pub fn reset_shot_lookback(&self) -> u16 {
+        self.set_shot_lookback(DEFAULT_SHOT_LOOKBACK_MS);
+        DEFAULT_SHOT_LOOKBACK_MS
     }
 
-    pub async fn save_shot_delay(&self) -> Result<(), HubError> {
-        let current = self.shot_delay().await;
-        crate::tracker_settings::save_shot_delay(self.uuid, current)
+    pub async fn save_shot_lookback(&self) -> Result<(), HubError> {
+        let current = self.shot_lookback().await;
+        crate::tracker_settings::save_shot_lookback(self.uuid, current)
             .await
-            .map_err(|error| HubError::Failed(format!("failed to save delay: {error}")))
+            .map_err(|error| HubError::Failed(format!("failed to save the shot lookback: {error}")))
     }
 
     /// Which screens the tracker uses and where it takes its exposure from, now and after every
