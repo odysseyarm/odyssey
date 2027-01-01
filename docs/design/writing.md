@@ -177,22 +177,15 @@ Settings
   ([Nintendo](https://nintendo.co.uk/Support/Wii/Troubleshooting/Wii-Remote-Controllers-amp-Sensor-Bar/Cursor-not-appearing/Cursor-not-appearing-244279.html))
 - Tell people to calibrate in the light they will train in.
   ([Microsoft](https://support.microsoft.com/en-gb/windows/hardware/display-graphics/calibrate-your-hdr-display-using-the-windows-hdr-calibration-app), [Tobii](https://help.tobii.com/hc/en-us/articles/115003827934))
-- Zeroing writes "point of aim" and "point of impact" in full, aims at "the
-  center" of the target, and ends with a separate confirm step.
+- Zeroing aims at "the center" of the target and ends with a separate confirm
+  step.
   ([SIG Sauer](https://www.sigsauer.com/blog/how-to-zero-a-red-dot-sight-on-a-pistol), [Vortex](https://vortexoptics.com/blog/how-to-sight-in-your-hunting-rifle-in-three-shots-or-less.html))
+- Say that zeroing lines up the aim with the sights. A zero corrects the aim on
+  the screen all the time, and a shot only reads that aim. "Point of impact"
+  comes from live fire and sounds as if only shots change. (Odyssey rule)
 - Tell people to keep the training weapon's sights set like their real
   weapon's, and to zero in Odyssey rather than move the sights.
   ([SIRT](https://shop.actiontarget.com/images/NLT%20SIRT%20110%20Pro%20Training%20Manual.pdf))
-
-For [guided holds](README.md#instructional-graphics), give one instruction
-at a time. “Hold steady until the ring fills” tells the player when to move.
-If the tracker loses sight of the markers, say “Keep all six markers in view”.
-Do not ask the player to fire or press a key for each target.
-
-Call the last three of the 15 screen aims **checks**. For the sight offset,
-only the last of the five aims is a check. Report the error in millimeters
-before asking the player to save. Keep quick zero separate: it adjusts the
-point of aim without changing the saved sight offset.
 
 ### Help pages and install guides
 
@@ -350,9 +343,9 @@ sentence that the linked products use for the same moment.
 | Reflections | "Make sure your area is free of reflective surfaces such as mirrors, glass or polished marble." | [Meta](https://www.meta.com/help/quest/889793039325956/), [MantisX](https://mantisx.com/pages/laser-academy-initial-setup), [Microsoft Kinect](https://learn.microsoft.com/en-us/previous-versions/windows/kinect-1.8/hh855356(v=ieb.10)) |
 | Line of sight | "Make sure there are no obstructions between the tracker and the markers." | [Meta](https://www.meta.com/help/quest/889793039325956/), [PlayStation](https://playstation.com/en-gb/support/hardware/pc-ps-vr2-troubleshoot) |
 | Lens | "Make sure the camera on the tracker is clean." | [Meta](https://www.meta.com/help/quest/889793039325956/), [Nintendo](https://nintendo.co.uk/Support/Wii/Troubleshooting/Wii-Remote-Controllers-amp-Sensor-Bar/Cursor-not-appearing/Cursor-not-appearing-244279.html) |
-| What zeroing is | "Zeroing aligns your point of aim with your point of impact." | [SIG Sauer](https://www.sigsauer.com/blog/how-to-zero-a-red-dot-sight-on-a-pistol), [Vortex](https://vortexoptics.com/blog/how-to-sight-in-your-hunting-rifle-in-three-shots-or-less.html) |
+| What zeroing is | "Zeroing lines up the aim on the screen with your sights." | Odyssey rule |
 | Before zeroing | "Use a stable shooting position." | [SIG Sauer](https://www.sigsauer.com/blog/how-to-zero-a-red-dot-sight-on-a-pistol), [Vortex](https://vortexoptics.com/blog/how-to-sight-in-your-hunting-rifle-in-three-shots-or-less.html) |
-| Confirm the zero | "Fire a confirmation shot at the center of the target. If the shot lands on the center, select Save zero." | [Vortex](https://vortexoptics.com/blog/how-to-sight-in-your-hunting-rifle-in-three-shots-or-less.html), [SIG Sauer](https://www.sigsauer.com/blog/how-to-zero-a-red-dot-sight-on-a-pistol) |
+| Confirm the zero | "Aim at the center again. If the orange cross is on the center, select Save zero." | [Vortex](https://vortexoptics.com/blog/how-to-sight-in-your-hunting-rifle-in-three-shots-or-less.html), [SIG Sauer](https://www.sigsauer.com/blog/how-to-zero-a-red-dot-sight-on-a-pistol) |
 
 ### Developer docs
 

@@ -275,9 +275,9 @@ impl HomeView {
                 let workspace = self.workspace.read(cx);
                 let saved = tracker.is_some_and(|uuid| workspace.alignment(uuid) == Alignment::Saved);
                 let text = if saved {
-                    "The zero is saved. Zero again whenever the tracker was moved or your shots land off target."
+                    "The zero is saved. Zero again if the tracker moves on its mount or the aim on the screen is off."
                 } else {
-                    "Aim at the target and shoot, so the point on the screen matches your sights. Do this whenever the tracker was moved or your shots land off target."
+                    "Zeroing lines up the aim on the screen with your sights. Do it again if the tracker moves on its mount or the aim is off."
                 };
                 (
                     "Zero your tracker".into(),

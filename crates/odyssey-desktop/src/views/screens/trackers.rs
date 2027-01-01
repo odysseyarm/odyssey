@@ -80,7 +80,7 @@ pub(super) fn tracker_row(
             .cursor_pointer()
             .tab_index(0)
             .hover(move |style| style.bg(hover))
-            .focus_visible(move |style| style.bg(hover))
+            .focus_visible(|style| ui::focus_ring(style.bg(hover), p.surface, p))
     };
     let trackers = shown.into_iter().map(|index| {
         let tracker = &trackers[index];

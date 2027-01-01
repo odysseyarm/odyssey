@@ -1,5 +1,5 @@
 use gpui::test::TestWindowExt as _;
-use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, size};
+use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, point, size};
 
 use super::device_state::{Failure, Operation, ZeroingShots};
 use super::history::tests::event_at;
@@ -242,6 +242,24 @@ fn an_unsaved_zero_is_remembered_after_the_window_closes(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn tab_moves_through_the_panel_and_shift_tab_goes_back(cx: &mut TestAppContext) {
+    let window = open_zero(cx);
+    let focused = |keys, cx: &mut TestAppContext| {
+        cx.simulate_keystrokes(window.into(), keys);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.focused(cx)
+        })
+        .expect("test window open")
+    };
+    let first = focused("tab", cx);
+    let second = focused("tab", cx);
+    assert!(first.is_some() && second.is_some());
+    assert_ne!(first, second);
+    assert_eq!(focused("shift-tab", cx), first);
+}
+
+#[gpui::test]
 fn z_zeroes_whatever_was_clicked_last_and_ctrl_z_never_does(cx: &mut TestAppContext) {
     let window = open_zero(cx);
     let show = |unsaved, cx: &mut TestAppContext| {
@@ -283,6 +301,46 @@ fn z_zeroes_whatever_was_clicked_last_and_ctrl_z_never_does(cx: &mut TestAppCont
     // The save disables the button that has the focus now.
     show(false, cx);
     assert!(zeroes("z", cx));
+}
+
+#[gpui::test]
+fn a_click_beside_a_field_makes_z_zero_again(cx: &mut TestAppContext) {
+    let window = open_zero(cx);
+    VisualTestContext::from_window(window.into(), cx).simulate_resize(size(px(1920.0), px(2000.0)));
+    let (field, disabled) = cx
+        .update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let down = window.find("zero-lookback-down").bounds();
+            let up = window.find("zero-lookback-up").bounds();
+            let field = point((down.right() + up.left()) / 2.0, down.center().y);
+            (field, window.find("zero-undo").bounds().center())
+        })
+        .expect("test window open");
+    let z_zeroes_after_click = |at, cx: &mut TestAppContext| {
+        window
+            .update(cx, |zero, _, cx| {
+                zero.controls[&TRACKER].update(cx, |controls, _| controls.state.error = None);
+                see(zero, Some(3), cx);
+            })
+            .expect("test window open");
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_click(at, Modifiers::default());
+        visual.simulate_keystrokes("z");
+        window
+            .read_with(cx, |zero, cx| {
+                // Without a hub, a change of the zero ends in this message.
+                zero.controls[&TRACKER].read(cx).state.error.is_some()
+            })
+            .expect("test window open")
+    };
+    for (name, beside) in [
+        ("edge of the panel", point(px(5.0), px(5.0))),
+        ("disabled button", disabled),
+        ("target", point(px(1100.0), px(1000.0))),
+    ] {
+        assert!(!z_zeroes_after_click(field, cx), "the field takes the key");
+        assert!(z_zeroes_after_click(beside, cx), "{name}");
+    }
 }
 
 #[gpui::test]

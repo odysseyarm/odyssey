@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use gpui::{
     App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, px, relative,
+    ParentElement as _, Render, Role, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Toggled, Window, div, px, relative,
 };
 
 use super::identify_overlay::{IDENTIFY_DURATION, identify_monitors};
 use super::monitor_layout::{Detail, MonitorInfo, Tile, detail_for, layout};
 use super::monitor_selection::MonitorSelection;
-use crate::components::ui::{ButtonKind, button};
+use crate::components::ui::{ButtonKind, button, focus_ring};
 use crate::theme::{PALETTE, Palette, RADIUS};
 
 /// Widest and tallest the diagram grows, in pixels. The diagram shrinks below
@@ -240,6 +240,15 @@ fn monitor_tile(
     };
     let mut content = div()
         .id(("monitor-tile", index))
+        .role(Role::RadioButton)
+        .aria_label(format!("Display {number}"))
+        .aria_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .tab_index(0)
+        .focus_visible(|style| focus_ring(style, p.surface_alt, p))
         .relative()
         .size_full()
         .overflow_hidden()
@@ -279,9 +288,7 @@ fn monitor_tile(
     }
     if let Some(note) = note {
         let label = div().max_w_full().truncate().text_sm().child(note);
-        content = content
-            .aria_label(format!("Display {number}"))
-            .children((detail != Detail::Minimal).then_some(label));
+        content = content.children((detail != Detail::Minimal).then_some(label));
         return placed(content);
     }
     if matches!(detail, Detail::Named | Detail::Full) {
@@ -313,7 +320,7 @@ fn monitor_tile(
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .bg(fg_hsla.opacity(0.15))
-                    .child("PRIMARY"),
+                    .child("Main display"),
             )
         } else {
             content.child(div().absolute().top_0p5().right_1().text_xs().child("★"))

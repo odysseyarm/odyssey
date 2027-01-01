@@ -4,9 +4,11 @@ use gpui::component::tooltip::Tooltip;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, CursorStyle, Div, ElementId, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, relative,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, TestSupportExt as _, Window,
+    div, px, relative,
 };
 
+use super::scroll::key_stop;
 use super::wizard::{Icon, icon};
 use crate::theme::{Palette, RADIUS, RADIUS_LG, RADIUS_SM};
 
@@ -127,10 +129,29 @@ impl Button {
     }
 }
 
+/// How far [`focus_ring`] reaches past the element, in pixels. A list that scrolls needs this much
+/// padding, because the scroll area cuts off what is outside it. The same negative margin on its
+/// frame keeps the rows in line with what is around the list.
+pub(crate) const RING: f32 = 4.0;
+
+/// The ring around what has the keyboard focus. `behind` is the color it lies on, which shows in the
+/// gap.
+///
+/// The ring is drawn behind the element, so one without a background needs one while it has the
+/// focus.
+pub(crate) fn focus_ring(style: StyleRefinement, behind: Rgba, p: &Palette) -> StyleRefinement {
+    let ring = |color: Rgba, spread| {
+        BoxShadow::new(px(0.), px(0.), color.into()).spread_radius(px(spread))
+    };
+    // The first is the lowest.
+    style.shadow(vec![ring(p.accent_ink, RING), ring(behind, RING / 2.0)])
+}
+
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = self.palette;
         let clear = gpui::transparent_black().into();
+        let id = self.id.clone();
         let (bg, fg, hover) = match self.kind {
             ButtonKind::Primary => (p.accent, p.on_accent, p.accent_strong),
             ButtonKind::Secondary => (p.control, p.fg_strong, p.control_hover),
@@ -181,20 +202,15 @@ impl RenderOnce for Button {
         if self.disabled {
             return el.opacity(0.5).cursor(CursorStyle::OperationNotAllowed);
         }
-        el = el
+        el = key_stop(el, &id, window, cx)
             .cursor_pointer()
-            .tab_index(0)
             .focus_visible(move |style| {
-                // The ring is drawn behind the button and would fill one without a background.
                 let style = if self.kind == ButtonKind::Ghost {
                     style.bg(hover)
                 } else {
                     style
                 };
-                style.shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), p.surface.into()).spread_radius(px(2.)),
-                    BoxShadow::new(px(0.), px(0.), p.accent_ink.into()).spread_radius(px(4.)),
-                ])
+                focus_ring(style, p.surface, &p)
             })
             .hover(move |s| s.bg(hover))
             .active(|s| s.opacity(0.8));

@@ -5,15 +5,15 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, Div, ElementId, Entity, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement, RenderImage, SharedString, StatefulInteractiveElement as _, Styled,
-    StyledImage as _, TestSupportExt as _, div, img, px, relative,
+    ParentElement, RenderImage, SharedString, StatefulInteractiveElement, Styled, StyledImage as _,
+    TestSupportExt as _, div, img, px, relative,
 };
 use odyssey_phone_capture::{Lights, MARKERS};
 
 use super::ui::{act, amber_alert, step_page, working_row};
 use super::wizard::{Files, Phone, Wizard, area_of};
 use super::worker::encode_rgb;
-use crate::components::ui::{ButtonKind, button};
+use crate::components::ui::{ButtonKind, button, focus_ring};
 use crate::components::wizard::overlay_image;
 use crate::theme::{Palette, RADIUS_LG};
 
@@ -168,7 +168,7 @@ fn light_box(
     wizard: &Entity<Wizard>,
     chooser: &Chooser,
     i: usize,
-) -> impl IntoElement + ParentElement + Styled + use<> {
+) -> impl StatefulInteractiveElement + IntoElement + ParentElement + Styled + use<> {
     let is_marker = chooser.lights[i].is_marker;
     let light = div()
         .id(id)
@@ -249,8 +249,14 @@ fn tile(
     let scale = TILE_PX / chooser.tile;
     let offset = light.at.map(|v| px(TILE_PX / 2.0 - v * scale));
     let border = if light.is_marker { p.info } else { p.line };
-    light_box(("light", i).into(), wizard, chooser, i)
-        .flex()
+    let mut tile = light_box(("light", i).into(), wizard, chooser, i);
+    // The circle in the photo does the same, so only the tile takes the keyboard.
+    if !chooser.only_six() {
+        tile = tile
+            .tab_index(0)
+            .focus_visible(|tile| focus_ring(tile.bg(p.surface_hover), p.canvas, p));
+    }
+    tile.flex()
         .flex_col()
         .items_center()
         .gap_1()
