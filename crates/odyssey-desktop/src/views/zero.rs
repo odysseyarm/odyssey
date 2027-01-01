@@ -267,8 +267,15 @@ impl ZeroView {
                 .any(|controls| controls.read(cx).typing(window, cx))
     }
 
-    fn key_down(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if key == "escape" {
+    fn key_down(&mut self, key: &str, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if key == "tab" {
+            // The other windows get this from `gpui::open_window`.
+            if shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+        } else if key == "escape" {
             if self
                 .tracker_search
                 .focus_handle(cx)
@@ -392,7 +399,7 @@ impl Render for ZeroView {
                 let modifiers = event.keystroke.modifiers;
                 let shortcut = modifiers.control || modifiers.alt || modifiers.platform;
                 if !event.is_held && !shortcut {
-                    zero.key_down(&event.keystroke.key, window, cx);
+                    zero.key_down(&event.keystroke.key, modifiers.shift, window, cx);
                 }
             }))
             .relative()

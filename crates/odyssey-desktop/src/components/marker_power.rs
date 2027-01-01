@@ -8,7 +8,7 @@ use gpui::{
 };
 use odyssey_common::MarkerPower;
 
-use crate::components::ui::{self, ButtonKind, button};
+use crate::components::ui::{self, ButtonKind, button, focus_ring};
 use crate::theme::{Palette, RADIUS};
 
 const HOW_TO_TELL: &str = "Look at the wires connected to the markers. With two wires connected, they use low power. With the third wire connected too, they use high power.";
@@ -125,6 +125,7 @@ fn question_mark(
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .cursor_pointer()
         .tab_index(0)
+        .focus_visible(|style| focus_ring(style, p.surface, p))
         .hover(move |style| style.bg(hover))
         .child("?")
         .on_click(on_click)

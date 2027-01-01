@@ -15,7 +15,7 @@ use super::grid::FEW;
 use super::{DevicesView, Open};
 use crate::components::checkbox::checkbox;
 use crate::components::firmware_update::{dongle_discovery_error, update_note};
-use crate::components::scroll::scroll_area;
+use crate::components::scroll::{KeyStop, scroll_area};
 use crate::components::sensor_settings::override_label;
 use crate::components::ui::{self, ButtonKind, button};
 use crate::theme::{Palette, RADIUS, RADIUS_SM};
@@ -139,9 +139,10 @@ impl DevicesView {
             })
             .child(scroll_area(
                 "device-rows-scroll",
-                div(),
+                div().m(px(-ui::RING)),
                 div()
                     .id("device-rows")
+                    .p(px(ui::RING))
                     .max_h((height - px(around)).max(px(LIST_MIN)))
                     .flex()
                     .flex_col()
@@ -278,102 +279,107 @@ impl DevicesView {
         });
         let column = |width: f32| div().w(px(width)).flex_none().truncate();
         let label = SharedString::from(entry.name);
-        div()
-            .id(SharedString::from(format!("device-{id}")))
-            .test_support()
-            .role(gpui::Role::Button)
-            .aria_label(label.clone())
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_2()
-            .py_1p5()
-            .rounded(px(RADIUS_SM))
-            .text_sm()
-            .cursor_pointer()
-            .hover(|row| row.bg(p.surface_hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.show(Open::Tracker(uuid), cx)))
-            .when(several, |row| {
-                row.child(
-                    // Reaches past the box, so a near miss still ticks it.
-                    div()
-                        .id(SharedString::from(format!("tick-area-{id}")))
-                        .p_2()
-                        .m(px(-8.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.set_ticked(uuid, !ticked, cx);
-                        }))
-                        .child(
-                            checkbox(
-                                SharedString::from(format!("tick-{id}")),
-                                format!("Select {label}"),
-                                ticked,
-                                p,
-                            )
-                            .box_only()
-                            .on_click(cx.listener(
-                                move |this, checked: &bool, _, cx| {
-                                    this.set_ticked(uuid, *checked, cx);
-                                },
-                            )),
-                        ),
-                )
-            })
-            .child(div().size_2().flex_none().rounded_full().bg(if warned {
-                p.warning
-            } else {
-                p.success
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().min_w_0().truncate().child(label))
-                    .children(mark.map(|mark| {
+        let row_id = gpui::ElementId::from(SharedString::from(format!("device-{id}")));
+        let row =
+            div()
+                .id(row_id.clone())
+                .test_support()
+                .role(gpui::Role::Button)
+                .aria_label(label.clone())
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_2()
+                .py_1p5()
+                .rounded(px(RADIUS_SM))
+                .text_sm()
+                .focus_visible(|row| ui::focus_ring(row.bg(p.surface_hover), p.surface, p))
+                .cursor_pointer()
+                .hover(|row| row.bg(p.surface_hover))
+                .on_click(cx.listener(move |this, _, _, cx| this.show(Open::Tracker(uuid), cx)))
+                .when(several, |row| {
+                    row.child(
+                        // Reaches past the box, so a near miss still ticks it.
                         div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(if warned { p.warning_ink } else { p.info_ink })
-                            .child(mark)
-                    })),
-            )
-            .when(self.several_places(cx), |row| {
-                row.child(
-                    column(SCREEN_WIDTH)
-                        .text_color(p.fg_muted)
-                        .child(entry.place),
-                )
-            })
-            .when(!compact, |row| {
-                row.child(
-                    column(EXPOSURE_WIDTH)
-                        .text_color(if own_exposure.is_some() {
-                            p.info_ink
-                        } else {
-                            p.fg_muted
-                        })
-                        .child(entry.exposure.map_or("", exposure_name)),
-                )
+                            .id(SharedString::from(format!("tick-area-{id}")))
+                            .p_2()
+                            .m(px(-8.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_ticked(uuid, !ticked, cx);
+                            }))
+                            .child(
+                                checkbox(
+                                    SharedString::from(format!("tick-{id}")),
+                                    format!("Select {label}"),
+                                    ticked,
+                                    p,
+                                )
+                                .box_only()
+                                .on_click(cx.listener(
+                                    move |this, checked: &bool, _, cx| {
+                                        this.set_ticked(uuid, *checked, cx);
+                                    },
+                                )),
+                            ),
+                    )
+                })
+                .child(div().size_2().flex_none().rounded_full().bg(if warned {
+                    p.warning
+                } else {
+                    p.success
+                }))
                 .child(
-                    column(BATTERY_WIDTH)
-                        .text_color(p.fg_muted)
-                        .child(match entry.battery {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().min_w_0().truncate().child(label))
+                        .children(mark.map(|mark| {
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(if warned { p.warning_ink } else { p.info_ink })
+                                .child(mark)
+                        })),
+                )
+                .when(self.several_places(cx), |row| {
+                    row.child(
+                        column(SCREEN_WIDTH)
+                            .text_color(p.fg_muted)
+                            .child(entry.place),
+                    )
+                })
+                .when(!compact, |row| {
+                    row.child(
+                        column(EXPOSURE_WIDTH)
+                            .text_color(if own_exposure.is_some() {
+                                p.info_ink
+                            } else {
+                                p.fg_muted
+                            })
+                            .child(entry.exposure.map_or("", exposure_name)),
+                    )
+                    .child(column(BATTERY_WIDTH).text_color(p.fg_muted).child(
+                        match entry.battery {
                             Some((percent, true)) => format!("{percent}% ⚡"),
                             Some((percent, false)) => format!("{percent}%"),
                             None => String::new(),
-                        }),
-                )
-                .child(
-                    column(TRANSPORT_WIDTH)
-                        .text_color(p.fg_muted)
-                        .child(transport_name(entry.transport)),
-                )
-            })
-            .into_any_element()
+                        },
+                    ))
+                    .child(
+                        column(TRANSPORT_WIDTH)
+                            .text_color(p.fg_muted)
+                            .child(transport_name(entry.transport)),
+                    )
+                });
+        KeyStop {
+            id: row_id,
+            element: row,
+        }
+        .into_any_element()
     }
 
     /// Sets instead of toggling, because a click on the box also reaches the space around it.

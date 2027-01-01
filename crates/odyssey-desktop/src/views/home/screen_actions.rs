@@ -11,7 +11,7 @@ use odyssey_hub_common::device::{Availability, Device};
 
 use super::next_step::TrackerStatus;
 use super::{HomeEvent, HomeView};
-use crate::components::scroll::scroll_area;
+use crate::components::scroll::{KeyStop, scroll_area};
 use crate::components::sensor_settings::override_badge;
 use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
@@ -459,9 +459,10 @@ impl HomeView {
                     .children(none)
                     .child(scroll_area(
                         "setup-trackers-scroll",
-                        div(),
+                        div().m(px(-ui::RING)),
                         div()
                             .id("setup-trackers")
+                            .p(px(ui::RING))
                             .max_h(px(TRACKER_LIST_HEIGHT))
                             .flex()
                             .flex_col()
@@ -560,12 +561,13 @@ impl HomeView {
             mark = mark.child(div().size_2().rounded_full().bg(p.accent));
         }
         let hover = p.surface_hover;
+        let id = gpui::ElementId::from((
+            "select-tracker",
+            uuid.iter()
+                .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte)),
+        ));
         let mut row = div()
-            .id((
-                "select-tracker",
-                uuid.iter()
-                    .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte)),
-            ))
+            .id(id.clone())
             .test_support()
             .role(Role::RadioButton)
             .aria_label(format!("{label}, {state}"))
@@ -584,6 +586,7 @@ impl HomeView {
             .border_1()
             .border_color(if selected { p.accent } else { p.canvas })
             .bg(p.canvas)
+            .focus_visible(|style| ui::focus_ring(style, p.surface, p))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.workspace
@@ -618,6 +621,6 @@ impl HomeView {
         if !selected {
             row = row.hover(move |style| style.bg(hover));
         }
-        row.into_any_element()
+        KeyStop { id, element: row }.into_any_element()
     }
 }

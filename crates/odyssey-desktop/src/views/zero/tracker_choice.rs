@@ -8,7 +8,7 @@ use odyssey_hub_common::device::Device;
 
 use super::ZeroView;
 use crate::components::scroll::scroll_area;
-use crate::components::ui::{ButtonKind, button};
+use crate::components::ui::{ButtonKind, RING, button};
 use crate::theme::Palette;
 use crate::views::device_label::{FEW_TRACKERS, device_label_in, other_trackers};
 
@@ -97,9 +97,10 @@ impl ZeroView {
             .child(
                 div().flex_shrink_0().child(scroll_area(
                     "zero-trackers-scroll",
-                    div(),
+                    div().m(px(-RING)),
                     div()
                         .id("zero-trackers")
+                        .p(px(RING))
                         .max_h(px(LIST_HEIGHT))
                         .flex()
                         .flex_col()

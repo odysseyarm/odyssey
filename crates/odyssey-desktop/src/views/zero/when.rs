@@ -9,6 +9,7 @@ use gpui::{
 use super::device_state::{DeviceState, Operation, ZeroingShots};
 use super::readiness::Readiness;
 use super::{SIDEBAR_WIDTH, ZeroView, target};
+use crate::components::ui::focus_ring;
 use crate::components::wizard::{Icon, icon};
 use crate::theme::{PALETTE, Palette, RADIUS, RADIUS_LG};
 
@@ -111,6 +112,7 @@ fn tile(
         .id(id)
         .test_support()
         .aria_label(name)
+        .focus_visible(|tile| focus_ring(tile, p.surface_alt, p))
         .flex()
         .flex_col()
         .items_center()

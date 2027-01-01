@@ -242,6 +242,24 @@ fn an_unsaved_zero_is_remembered_after_the_window_closes(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn tab_moves_through_the_panel_and_shift_tab_goes_back(cx: &mut TestAppContext) {
+    let window = open_zero(cx);
+    let focused = |keys, cx: &mut TestAppContext| {
+        cx.simulate_keystrokes(window.into(), keys);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.focused(cx)
+        })
+        .expect("test window open")
+    };
+    let first = focused("tab", cx);
+    let second = focused("tab", cx);
+    assert!(first.is_some() && second.is_some());
+    assert_ne!(first, second);
+    assert_eq!(focused("shift-tab", cx), first);
+}
+
+#[gpui::test]
 fn z_zeroes_whatever_was_clicked_last_and_ctrl_z_never_does(cx: &mut TestAppContext) {
     let window = open_zero(cx);
     let show = |unsaved, cx: &mut TestAppContext| {
