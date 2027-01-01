@@ -22,8 +22,7 @@ use gpui::component::input::InputState;
 use gpui::{
     App, AppContext as _, Context, DisplayId, Entity, FocusHandle, Focusable as _, FontWeight,
     Global, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, WindowHandle,
-    WindowKind, div, px,
+    Styled as _, Subscription, Task, Window, WindowHandle, WindowKind, div, px,
 };
 use history::HistoryByDevice;
 use odyssey_common::ScreenId;
@@ -330,7 +329,6 @@ impl Render for ZeroView {
             .flex()
             .flex_col()
             .gap_4()
-            .occlude()
             .bg(p.surface_alt)
             .text_color(p.fg)
             .child(div().flex().items_center().gap_3().child(back).child(title))
@@ -391,6 +389,8 @@ impl Render for ZeroView {
                 .child(self.when_to_zero(ready && !busy, p, cx))
                 .child(controls);
         }
+        // A click on anything but a field or a button takes the focus here, so that Z zeroes again.
+        // Nothing in the window may `occlude`, or clicks on it don't.
         let mut surface = div()
             .id("zero-window")
             .track_focus(&self.focus)
@@ -408,10 +408,8 @@ impl Render for ZeroView {
             .bg(p.canvas)
             .child(
                 div()
-                    .id("zero-target")
                     .absolute()
                     .size_full()
-                    .on_click(cx.listener(|zero, _, window, cx| zero.focus.focus(window, cx)))
                     .child(target::target(diameter))
                     .children(words),
             );
