@@ -270,7 +270,6 @@ async function onPhone() {
     start.hidden = true;
     list.hidden = false;
     show(last);
-    camera.scroll();
   });
 
   again = (place) => whileBusy(async () => {
@@ -285,7 +284,6 @@ async function onPhone() {
   });
 
   start.addEventListener('click', startCamera);
-  shutter.addEventListener('click', camera.shutter);
   restart.addEventListener('click', () => again());
 
   if (outbox.resume()) {

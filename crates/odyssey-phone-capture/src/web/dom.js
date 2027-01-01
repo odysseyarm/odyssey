@@ -41,6 +41,16 @@ export function shape(name, attributes) {
 }
 
 /**
+ * How many quarters to the right something has to be turned to be as upright as the screen in the
+ * picture.
+ * @param {NonNullable<import('./types').Look['screen']>} screen
+ */
+export function quarters([topLeft, topRight]) {
+  const turned = Math.atan2(topRight[1] - topLeft[1], topRight[0] - topLeft[0]);
+  return Math.round(turned / (Math.PI / 2));
+}
+
+/**
  * Marks the screen, and the lights if `circles` is set, in a picture under `svg`.
  * @param {SVGSVGElement} svg
  * @param {Pick<import('./types').Report, 'size' | 'screen' | 'lights'>} report

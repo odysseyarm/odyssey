@@ -28,6 +28,10 @@ const STEADY: f64 = 0.008;
 pub struct Look {
     /// What to do, in words.
     pub hint: String,
+    /// Whether the phone has to be turned by a quarter, so that the screen lies along the
+    /// picture's longer side. Goes by the picture, because a page doesn't turn with a phone whose
+    /// rotation lock is on.
+    pub turn: bool,
     /// Take the photo now, for this place.
     pub take: Option<Place>,
     /// The place the hint leads to.
@@ -61,10 +65,18 @@ impl Live {
         missing: impl Iterator<Item = Place>,
     ) -> Look {
         let size = image.dimensions();
+        let is_wide = screen.pattern.aspect() >= 1.0;
+        let sideways = if is_wide { "sideways" } else { "upright" };
         let Ok(photo) = phone::read_photo(&screen.pattern, image, screen.size_m[1]) else {
             self.last = None;
+            let turn = (size.0 > size.1) != is_wide;
             return Look {
-                hint: "Point the phone at the screen, with the whole screen in view.".into(),
+                hint: if turn {
+                    format!("Hold the phone {sideways} and point it at the screen.")
+                } else {
+                    "Point the phone at the screen, with the whole screen in view.".into()
+                },
+                turn,
                 take: None,
                 toward: None,
                 closer: false,
@@ -88,8 +100,15 @@ impl Live {
         let nearest = angle.and_then(|angle| {
             missing.min_by(|a, b| off(*a, angle).abs().total_cmp(&off(*b, angle).abs()))
         });
+        let (length, lies_across) = longer_side(screen, &photo.screen);
+        let turn = nearest.is_some() && lies_across != (size.0 > size.1);
         let in_view = angle.zip(nearest).map(|(angle, place)| {
-            view_problem(screen, &photo, place, angle).map_or(Ok(place), Err)
+            if turn {
+                return Err(format!(
+                    "Turn the phone {sideways}, so the screen fills more of the picture."
+                ));
+            }
+            view_problem(screen, &photo, length, place, angle).map_or(Ok(place), Err)
         });
         let lights = lights_problem(photo.lights.len());
         let closer = matches!(in_view, Some(Ok(_))) && lights.is_some();
@@ -107,6 +126,7 @@ impl Live {
         };
         Look {
             hint,
+            turn,
             take,
             toward: nearest,
             closer,
@@ -158,7 +178,14 @@ fn off(place: Place, angle: f64) -> f64 {
 }
 
 /// What is wrong with the view of the screen for the photo from `place`, seen from `angle`.
-fn view_problem(screen: &Screen, photo: &Photo, place: Place, angle: f64) -> Option<String> {
+/// `length` is how long the screen is in the picture, see [`longer_side`].
+fn view_problem(
+    screen: &Screen,
+    photo: &Photo,
+    length: f64,
+    place: Place,
+    angle: f64,
+) -> Option<String> {
     if let Some(Way { to, little }) = place.way(angle) {
         let how = if little { "Step a little" } else { "Step" };
         return Some(format!("{how} to the {to}, and keep the screen in view."));
@@ -166,16 +193,9 @@ fn view_problem(screen: &Screen, photo: &Photo, place: Place, angle: f64) -> Opt
     if !fits(screen, &photo.screen, photo.size_px) {
         return Some("Step back until the screen and all six markers fit.".into());
     }
-    let (length, lies_across) = longer_side(screen, &photo.screen);
-    let (width, height) = (f64::from(photo.size_px.0), f64::from(photo.size_px.1));
-    if length < MIN_LENGTH * width.max(height) {
-        return Some(if lies_across == (width > height) {
-            "Step closer, so the screen fills more of the picture.".into()
-        } else {
-            "Turn the phone sideways, so the screen fills more of the picture.".into()
-        });
-    }
-    None
+    let longer = f64::from(photo.size_px.0.max(photo.size_px.1));
+    (length < MIN_LENGTH * longer)
+        .then(|| "Step closer, so the screen fills more of the picture.".into())
 }
 
 /// What to do about too few `lights`.
@@ -322,6 +342,33 @@ mod tests {
         ] {
             let hint = hint(&picture);
             assert!(hint.starts_with(advice), "{hint}");
+        }
+    }
+
+    #[test]
+    fn asks_to_turn_the_phone_by_what_the_picture_shows() {
+        let look = |image: &RgbImage| {
+            let look = Capture::new(screen()).look(image, false);
+            (look.turn, look.hint)
+        };
+        let (turn, hint) = look(&RgbImage::new(480, 640));
+        assert!(
+            turn && hint.starts_with("Hold the phone sideways"),
+            "{hint}"
+        );
+        assert!(!look(&RgbImage::new(640, 480)).0);
+
+        // The phone is held upright, also where the page is already sideways.
+        let upright = upright(0.65);
+        for image in [&upright, &rotate90(&upright)] {
+            let (turn, hint) = look(image);
+            assert!(turn && hint.starts_with("Turn the phone"), "{hint}");
+        }
+        // It is held sideways, also where its rotation lock keeps the page upright.
+        let sideways = image(0.0);
+        for image in [&sideways, &rotate90(&sideways)] {
+            let (turn, hint) = look(image);
+            assert!(!turn && hint.contains("Hold still"), "{hint}");
         }
     }
 }

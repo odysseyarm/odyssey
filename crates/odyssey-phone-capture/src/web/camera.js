@@ -1,5 +1,5 @@
 // The live camera: leads to the three places and takes the photos by itself.
-import { find, outline, pause, shape } from './dom.js';
+import { find, outline, pause, quarters, shape } from './dom.js';
 import { PLACES } from './steps.js';
 
 /** @typedef {import('./types').Place} Place */
@@ -15,23 +15,27 @@ import { PLACES } from './steps.js';
  *   took: (place: Place, photo: Blob, progress: Progress) => Promise<void>,
  *   stopped: () => void,
  *   failed: () => void,
- * }} page `missing` are the places that still need a photo, and `stopped` hears when the phone ends
- *   the camera, `failed` when looking for the screen doesn't work.
+ * }} page `missing` are the places that still need a photo, and `stopped` hears when the person or
+ *   the phone ends the camera, `failed` when looking for the screen doesn't work.
  */
 export function makeCamera(phone, page) {
-  const section = find(HTMLElement, '#live');
+  const section = find(HTMLDialogElement, '#live');
   const video = find(HTMLVideoElement, 'video', section);
   const view = find(HTMLElement, '.view', section);
   const marks = find(SVGSVGElement, '.view svg', section);
+  const over = find(HTMLElement, '.over', section);
+  const turn = find(SVGElement, '#turn', section);
   const words = find(HTMLElement, '#hint', section);
   const spots = PLACES.map(({ id, at: [cx, cy] }) => ({ id, spot: shape('circle', { class: 'place', cx, cy, r: 6 }) }));
-  find(SVGSVGElement, '.guide svg', section).append(...spots.map(({ spot }) => spot));
+  find(SVGSVGElement, '#map', section).append(...spots.map(({ spot }) => spot));
 
   // Everything that belongs to the camera ends with this.
   /** @type {AbortController | undefined} */
   let running;
   /** The place that the directions lead to. @type {Place | null} */
   let toward = null;
+  /** How many quarters the words are turned to the right. */
+  let turns = 0;
 
   /** @param {string} text */
   const hint = (text) => {
@@ -44,6 +48,19 @@ export function makeCamera(phone, page) {
     for (const { id, spot } of spots) {
       spot.setAttribute('class', `place ${missing.includes(id) ? (id === now ? 'now' : '') : 'done'}`);
     }
+  };
+
+  // The page doesn't turn with a phone whose rotation lock is on. The words then follow the
+  // screen in the picture, as they do in a camera app.
+  /** @param {import('./types').Look} look */
+  const face = ({ screen, size: [width, height], turn: wrong }) => {
+    if (screen) turns = quarters(screen);
+    const across = turns % 2 !== 0;
+    section.style.setProperty('--turns', String(turns));
+    over.classList.toggle('across', across);
+    turn.toggleAttribute('hidden', !wrong);
+    // A screen that is taller than wide needs the phone upright.
+    turn.classList.toggle('back', (width > height) !== across);
   };
 
   // What the camera sees now, and how the phone is held for it.
@@ -91,6 +108,7 @@ export function makeCamera(phone, page) {
 
   /** @param {AbortSignal} end */
   const watch = async (end) => {
+    let first = true;
     while (!end.aborted) {
       if (page.isBusy() || document.hidden || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
         await pause(200);
@@ -103,7 +121,10 @@ export function makeCamera(phone, page) {
         if (end.aborted) return;
         toward = look.toward;
         hint(look.hint);
-        view.style.aspectRatio = `${look.size[0]} / ${look.size[1]}`;
+        face(look);
+        // The page turns ahead of the phone, once. Only Android can do it, in full screen.
+        if (first && look.turn) turnPage(look.size);
+        first = false;
         outline(marks, look, true);
         mark(look.toward);
         const place = look.take;
@@ -139,7 +160,8 @@ export function makeCamera(phone, page) {
     signal.addEventListener('abort', () => {
       for (const track of stream.getTracks()) track.stop();
       video.srcObject = null;
-      section.hidden = true;
+      section.close();
+      if (document.fullscreenElement) document.exitFullscreen().catch(console.error);
     });
     stream.getVideoTracks()[0].addEventListener('ended', () => {
       if (signal.aborted) return;
@@ -154,8 +176,10 @@ export function makeCamera(phone, page) {
       throw error;
     }
     hint('Point the phone at the screen, with the whole screen in view.');
-    section.hidden = false;
     mark();
+    await fillPhone();
+    if (signal.aborted) return;
+    section.showModal();
     stayAwake(signal);
     watch(signal);
   };
@@ -177,12 +201,40 @@ export function makeCamera(phone, page) {
     }
   });
 
-  return {
-    start,
-    shutter,
-    isOn: () => Boolean(running),
-    scroll: () => section.scrollIntoView({ behavior: 'smooth', block: 'start' }),
-  };
+  find(HTMLButtonElement, '#shutter', section).addEventListener('click', shutter);
+  find(HTMLButtonElement, '#close', section).addEventListener('click', () => section.close());
+  // Also after Esc, and after Android's gesture to go back where the browser closes dialogs with it.
+  section.addEventListener('close', () => {
+    if (!running) return;
+    stop();
+    page.stopped();
+  });
+
+  return { start, isOn: () => Boolean(running) };
+}
+
+/**
+ * Hides the browser's bars. Browsers allow it only soon after a tap, and a question about the
+ * camera ends it, so it comes after that. Where it isn't possible, as on an iPhone, they stay.
+ */
+async function fillPhone() {
+  try {
+    await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+  } catch (error) {
+    console.info(error);
+  }
+}
+
+/** Turns the page by a quarter, so that the phone follows. @param {[number, number]} size */
+async function turnPage([width, height]) {
+  try {
+    // TypeScript leaves it out because Safari doesn't have it.
+    /** @type {any} */
+    const orientation = screen.orientation;
+    await orientation.lock(width < height ? 'landscape' : 'portrait');
+  } catch (error) {
+    console.info(error);
+  }
 }
 
 /** Keeps the phone from going to sleep until `end`. @param {AbortSignal} end */

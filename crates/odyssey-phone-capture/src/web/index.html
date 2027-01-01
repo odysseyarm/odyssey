@@ -34,14 +34,53 @@ li {
 .where { stroke: var(--line-strong); fill: none; stroke-width: 2; }
 .tv { fill: var(--fg-muted); }
 .you { fill: var(--accent); }
-#live { margin: 24px 0; padding: 12px; display: grid; gap: 12px; background: var(--surface); border-radius: 12px; }
-.view { position: relative; border-radius: 8px; overflow: hidden; background: #000; aspect-ratio: 16 / 9; }
-.view video, .view svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* The camera fills the phone, like a camera app. The shutter stays at the end of the phone where the
+   thumb is, however the phone is held. */
+html:has(#live[open]) { overflow: hidden; }
+#live {
+  --turns: 0;
+  width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  color: var(--fg-strong); background: #000; touch-action: none;
+}
+#live[open] { display: flex; flex-direction: column; }
+.view { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; container-type: size; }
+.view > video, .view > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .view.taken { animation: taken 0.4s ease-out; }
 @keyframes taken { from { filter: brightness(3); } }
-.guide { display: flex; align-items: center; gap: 14px; min-height: 64px; }
-.guide svg { flex: none; width: 84px; height: 63px; }
-#hint { color: var(--fg-strong); font-size: 18px; font-weight: 600; line-height: 1.3; }
+/* The script turns what is in here when the page doesn't turn with the phone. */
+.over {
+  position: absolute; top: 50%; left: 50%; width: 100cqw; height: 100cqh; padding: 8px;
+  display: flex; justify-content: center; align-items: flex-start;
+  transform: translate(-50%, -50%) rotate(calc(var(--turns) * 90deg)); pointer-events: none;
+}
+.over.across { width: 100cqh; height: 100cqw; }
+#hint { padding: 6px 14px; font-weight: 600; line-height: 1.3; text-align: center; text-wrap: balance; background: #000a; border-radius: 12px; }
+#turn { position: absolute; inset: 0; margin: auto; width: min(40cqw, 40cqh, 200px); padding: 20px; background: #000a; border-radius: 50%; }
+#turn rect { fill: none; stroke: var(--accent); stroke-width: 4; }
+#turn circle { fill: var(--accent); }
+#turn g { transform: rotate(-90deg); transform-origin: center; animation: turn 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+#turn.back g { transform: none; animation-direction: reverse; }
+@keyframes turn { 0%, 20% { transform: none; } 55%, 100% { transform: rotate(-90deg); } }
+@media (prefers-reduced-motion: reduce) { #turn g { animation: none; } }
+.bar { flex: none; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 20px; }
+#map { justify-self: end; width: 64px; height: 48px; transform: rotate(calc(var(--turns) * 90deg)); }
+#shutter {
+  width: 76px; height: 76px; padding: 5px; background: #fff content-box; border: 4px solid #fff; border-radius: 50%; cursor: pointer;
+  transition: padding 0.15s;
+}
+#shutter:active { padding: 9px; }
+#shutter:disabled { padding: 12px; border-color: var(--accent); cursor: default; }
+#close { justify-self: start; width: 48px; height: 48px; padding: 12px; color: inherit; background: var(--control); border: 0; border-radius: 50%; cursor: pointer; }
+#close svg { display: block; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; }
+#shutter:focus-visible, #close:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 3px; }
+@media (orientation: landscape) {
+  #live[open] { flex-direction: row; }
+  .bar { grid-template: 1fr auto 1fr / auto; justify-items: center; padding: 16px 20px; }
+  #map { align-self: start; justify-self: center; grid-row: 1; }
+  #shutter { grid-row: 2; }
+  #close { align-self: end; justify-self: center; grid-row: 3; }
+}
 .place { fill: var(--surface); stroke: var(--line-strong); stroke-width: 2; }
 .place.now { fill: var(--accent); stroke: var(--accent); }
 .place.done { fill: var(--success-ink); stroke: var(--success-ink); }
@@ -91,12 +130,9 @@ summary { padding: 8px 0; color: var(--accent-ink); font-weight: 600; cursor: po
 .good { color: var(--success-ink); }
 .warn { color: var(--warning-ink); }
 .bad { color: var(--danger-ink); }
-/* A phone held sideways has little height, so the directions go next to the picture. */
+/* A phone held sideways has little height, so the photos go next to each other. */
 @media (orientation: landscape) and (max-height: 560px) {
   main { max-width: none; padding: 12px max(16px, env(safe-area-inset-right)) 48px max(16px, env(safe-area-inset-left)); }
-  #live { margin: 12px 0; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); align-items: center; }
-  .view { grid-row: span 2; max-height: calc(100vh - 48px); }
-  .guide { flex-direction: column; align-items: flex-start; }
   #steps:not([hidden]) { grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
 }
 </style>
@@ -107,17 +143,26 @@ summary { padding: 8px 0; color: var(--accent-ink); font-weight: 600; cursor: po
   <p id="intro" class="muted"></p>
   <p id="link" class="message" role="status" hidden></p>
   <p id="note" class="message warn" role="status" hidden></p>
-  <section id="live" hidden>
-    <div class="view"><video playsinline muted autoplay></video><svg></svg></div>
-    <div class="guide">
-      <svg viewBox="0 0 72 54" aria-hidden="true">
+  <dialog id="live" aria-label="Camera">
+    <div class="view">
+      <video playsinline muted autoplay></video>
+      <svg></svg>
+      <div class="over">
+        <p id="hint" role="status"></p>
+        <svg id="turn" viewBox="0 0 100 100" aria-hidden="true" hidden>
+          <g><rect x="28" y="8" width="44" height="84" rx="8"/><circle cx="50" cy="82" r="4"/></g>
+        </svg>
+      </div>
+    </div>
+    <div class="bar">
+      <button id="close" type="button" aria-label="Close the camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4 20 20M20 4 4 20"/></svg></button>
+      <button id="shutter" type="button" aria-label="Take photo now"></button>
+      <svg id="map" viewBox="0 0 72 54" aria-hidden="true">
         <rect class="tv" x="16" y="4" width="40" height="5" rx="2"/>
         <path class="where" d="M6 34 Q36 62 66 34" stroke-dasharray="3 4"/>
       </svg>
-      <p id="hint" role="status"></p>
     </div>
-    <button id="shutter" class="button again" type="button">Take photo now</button>
-  </section>
+  </dialog>
   <button id="start" class="button" type="button" hidden>Start camera</button>
   <ol id="steps"></ol>
   <p id="result" class="message" role="status"></p>
