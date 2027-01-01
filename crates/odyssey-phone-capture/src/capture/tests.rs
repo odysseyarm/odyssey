@@ -156,7 +156,7 @@ pub(crate) fn image(side: f64) -> RgbImage {
 /// The middle of [`moved_image`], as a phone that is held upright sees it.
 pub(crate) fn upright(scale: f64) -> RgbImage {
     let image = moved_image(0.0, [0.0; 2], scale);
-    image::imageops::crop_imm(&image, 275, 0, 1050, 1200).to_image()
+    image::imageops::crop_imm(&image, 462, 0, 675, 1200).to_image()
 }
 
 pub(crate) fn moved_image(side: f64, shift: [f64; 2], scale: f64) -> RgbImage {

@@ -58,13 +58,13 @@ export type Look = {
  */
 hint: string, 
 /**
- * Whether the phone has to be turned by a quarter, so that the screen lies along the
- * picture's longer side. Goes by the picture, because a page doesn't turn with a phone whose
- * rotation lock is on.
+ * How to turn the phone, in words, when that makes the screen clearly bigger in the picture.
+ * Goes by the picture, because a page doesn't turn with a phone whose rotation lock is on.
+ * The photo also works without.
  */
-turn: boolean, 
+turn: string | null, 
 /**
- * Take the photo now, for this place.
+ * The phone is held still in the right place for this photo.
  */
 take: Place | null, 
 /**
