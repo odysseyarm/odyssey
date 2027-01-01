@@ -6,7 +6,9 @@
     reason = "clippy.toml exempts only `#[test]` bodies, not this file's helpers; a failed unwrap is the failure report"
 )]
 
-use nalgebra::{Matrix3, Point2, Point3, Rotation3, Similarity3, Translation3, Vector3};
+use nalgebra::{
+    Matrix3, Point2, Point3, Rotation3, Similarity3, Translation3, UnitQuaternion, Vector3,
+};
 use odyssey_autocalib::camera::{CameraBackend as _, CaptureSettings};
 use odyssey_autocalib::markers::MarkerError;
 use odyssey_autocalib::pattern::Picture;
@@ -167,17 +169,41 @@ fn rotated_and_offset_camera() {
     assert_matches_truth(&cal, &truth, &alignment, 0.003);
 }
 
+/// A tracker starts only on a screen that leans as its calibration says, give or take 11 degrees.
 #[test]
-fn works_without_an_imu() {
+fn a_camera_that_cannot_tell_which_way_is_down_has_the_screen_straight() {
     let scene = SyntheticScene {
         imu_enabled: false,
-        camera_pitch_deg: 6.0,
+        camera_pitch_deg: -15.0,
+        camera_roll_deg: 3.0,
+        // Above the camera, which looks up at it.
+        screen_center_m: Vector3::new(0.0, -0.6, 2.3),
         ..SyntheticScene::default()
     };
-    let (cal, truth, alignment) = calibrate(&scene, SessionOptions::default());
-    assert_eq!(alignment, Matrix3::identity());
+    let (cal, truth, _) = calibrate(&scene, SessionOptions::default());
     assert!(!cal.review.gravity_aligned);
-    assert_matches_truth(&cal, &truth, &alignment, 0.003);
+    assert_eq!(cal.calibration.rotation, UnitQuaternion::identity());
+    let straight = Calibration {
+        calibration: ScreenCalibration {
+            rotation: truth.calibration(&Matrix3::identity()).rotation,
+            ..cal.calibration
+        },
+        ..cal
+    };
+    assert_matches_truth(&straight, &truth, &Matrix3::identity(), 0.003);
+
+    let three = calibrate_from(
+        &SyntheticScene {
+            imu_enabled: false,
+            camera_pitch_deg: -15.0,
+            screen_center_m: Vector3::new(0.0, -0.75, 2.8),
+            ..wavy(0.003)
+        },
+        &THREE_SPOTS,
+    )
+    .unwrap();
+    assert!(!three.review.gravity_aligned);
+    assert_eq!(three.calibration.rotation, UnitQuaternion::identity());
 }
 
 #[test]

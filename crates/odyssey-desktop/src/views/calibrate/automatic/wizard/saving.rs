@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{App, Context};
 use odyssey_autocalib::session::{
-    Correction, load_calibration, restore, save_calibration, save_correction,
+    Correction, load_calibration, save_calibration, save_correction, undo_correction,
 };
 use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::{self, MonitorDisplayKind, MonitorScreen, UiState};
@@ -122,7 +122,7 @@ async fn undo_save(replaced: Replaced, writer: UiStateWriter) -> eros::Result<Op
     } = replaced;
     tokio::task::spawn_blocking(move || -> eros::Result<_> {
         let _guard = lock_calibrations_blocking();
-        Ok(restore(&config::screens_dir()?, &correction)?)
+        Ok(undo_correction(&config::screens_dir()?, &correction)?)
     })
     .await
     .map_err(eros::ErrorUnion::from)

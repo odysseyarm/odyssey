@@ -6,6 +6,9 @@ repository.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Automatic screen calibration from a depth camera, in pure Rust"
 
+[dev-dependencies]
+proptest = { workspace = true }
+
 [lints]
 workspace = true
 

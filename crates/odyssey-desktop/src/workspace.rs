@@ -442,7 +442,7 @@ impl Workspace {
         );
     }
 
-    /// Brings back the calibration and the history that the last restore replaced.
+    /// Brings back the calibration that the last restore replaced.
     pub(crate) fn undo_restore(&mut self, cx: &mut Context<Self>) {
         let Some(restored) = self.restored.clone() else {
             return;
