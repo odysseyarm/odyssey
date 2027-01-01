@@ -1453,7 +1453,7 @@ impl GeneralSettingsForm {
                         egui::DragValue::new(&mut self.settings.impact_threshold),
                     );
                 });
-                form_row(ui, "Suppress (ms)", |ui| {
+                form_row(ui, "Shot detection delay (ms)", |ui| {
                     ui.add_enabled(
                         connected,
                         egui::DragValue::new(&mut self.settings.suppress_ms),

@@ -16,11 +16,13 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_time::{Duration, Timer};
 use odyssey_cv::exposure::{Limits, Setting};
+use odyssey_cv::shots::Mode;
 use odyssey_protocol::defaults::{self, pag7665};
 use odyssey_protocol::pag7665::{
     AREA_MAX_REGISTERS, AREA_MIN_REGISTERS, EXPOSURE_REGISTER, Exposure, FRAME_RATE_REGISTER,
     GAIN_REGISTER, LIGHT_THRESHOLD_REGISTER,
 };
+use odyssey_protocol::v1::{Error, ShotDetectionMode, ShotDetectionModes};
 use pag7665qn::regs;
 
 mod bonds;
@@ -250,6 +252,9 @@ pub struct GeneralSettings {
     pub name: heapless::String<32>,
     // CBOR index 9 held the IMU report rate in settings saved by nightly firmware of December
     // 2026. Decoding skips it, and a new field must not use it.
+    /// The code of the [`ShotDetectionMode`]. Settings that earlier firmware saved have none.
+    #[n(10)]
+    pub shot_detection_mode: Option<u16>,
 }
 
 impl Default for GeneralSettings {
@@ -268,6 +273,7 @@ impl Default for GeneralSettings {
                 t: [0.0; 3],
             },
             name: heapless::String::new(),
+            shot_detection_mode: None,
         }
     }
 }
@@ -300,6 +306,27 @@ impl GeneralSettings {
             self.camera_model_nf = default.camera_model_nf;
         }
         self
+    }
+
+    pub fn shot_detection_modes(&self) -> ShotDetectionModes {
+        let available = [ShotDetectionMode::Threshold, ShotDetectionMode::Smart];
+        ShotDetectionModes::from_saved(self.shot_detection_mode, available)
+    }
+
+    pub fn set_shot_detection_mode(&mut self, mode: ShotDetectionMode) -> Result<(), Error> {
+        self.shot_detection_mode = Some(self.shot_detection_modes().code_for(mode)?);
+        Ok(())
+    }
+
+    /// What counts as a shot.
+    pub fn shot_mode(&self) -> Mode {
+        if self.shot_detection_modes().selected == ShotDetectionMode::Smart {
+            return Mode::Smart;
+        }
+        Mode::Threshold {
+            accel: f32::from(self.impact_threshold),
+            gap_us: u32::from(self.suppress_ms) * 1_000,
+        }
     }
 
     pub fn set_general_config(&mut self, config: &odyssey_protocol::v1::ConfigValue) {

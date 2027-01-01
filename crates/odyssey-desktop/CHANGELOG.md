@@ -56,6 +56,8 @@ This file records user-visible changes in each release. The format follows [Keep
 - Zero tracker shows when to zero as three pictures: **Now** (or the Z key), **Next shot** and **Every shot**. Words under the target say what to do and when it worked, large enough to read from where you shoot. **Next shot** turns itself off after it zeroed. **Every shot** stays on until you save, select it again or leave the page. Both are off each time Zero tracker opens.
 - Checkboxes are larger. When you calibrate with a depth camera, selecting the text **Measure the size with the camera** ticks it too.
 
+- **Minimum impact gap** in a tracker's details is now called **Shot detection delay**, as in the Mantis app.
+
 ### Added
 
 - Calibration works with a phone and no app. Scan the code on the screen, point the phone's camera at it, and follow the directions. The page takes the photos from the middle and from both sides by itself, and the result shows on the computer. Hold the phone still for about a second each time. They don't have to be on the same network if both have internet. If another light looks like a marker, you choose the six markers on the phone.
@@ -83,6 +85,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - **Devices** in the menu shows a mark when a tracker, dongle or accessory needs something from you, such as a firmware update, an app update or a USB cable. Point at it to see what.
 - Apps made with the Odyssey SDK can get all calibrated screens at once, and hear about a new calibration while they run. They need an SDK that has `get_screen_list` and `subscribe_screen_list`.
 - **Save support file** in Settings puts the app's logs and the versions of your system, trackers and dongles in one file, to send when something doesn't work. The logs say which app and system they are from, and no longer grow without limit.
+- Trackers can use smart shot detection, which is experimental and off by default. To try it, open a tracker on **Devices**, select **Show details**, and choose **Smart** as the **Shot detection mode**. It needs tracker firmware that has it.
 
 ### Fixed
 

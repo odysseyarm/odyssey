@@ -204,6 +204,23 @@ async fn handle_request(
             respond(origin, id, key, Ok(Response::Ok), false).await;
         }
 
+        Request::GetShotDetectionModes => {
+            let modes = settings::with_settings(|s| s.general.shot_detection_modes());
+            respond(
+                origin,
+                id,
+                key,
+                Ok(Response::ShotDetectionModes(modes)),
+                false,
+            )
+            .await;
+        }
+
+        Request::SetShotDetectionMode(mode) => {
+            let set = settings::with_settings(|s| s.general.set_shot_detection_mode(mode));
+            respond(origin, id, key, set.map(|()| Response::Ok), false).await;
+        }
+
         Request::SetName(name) => {
             info!("SetName: {:?}", name.as_str());
             settings::with_settings(|s| {

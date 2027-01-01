@@ -19,6 +19,7 @@ use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_usb::driver::EndpointError;
 use embedded_hal_bus::spi::DeviceError;
 use nalgebra::Vector3;
+use odyssey_cv::shots::{Detector, Mode, Sample};
 use paj7025::Paj7025Error;
 use report_queue::ReportQueue;
 
@@ -96,7 +97,7 @@ pub async fn object_mode<'a, P: Platform>(
         streams.report_link(usb, ctx.l2cap_channels.session_generation())
     };
     let streams_on = || streams.on(report_link());
-    let impact_settings = ImpactSettings::new(&ctx.settings.general);
+    let shot_mode = Cell::new(ctx.settings.general.shot_mode());
     let near = ctx.paj7025r2;
     let wide = ctx.paj7025r3;
     let mut control = Control {
@@ -124,7 +125,7 @@ pub async fn object_mode<'a, P: Platform>(
         ctx.usb_configured,
         &mut control,
         &ctx.l2cap_channels,
-        &impact_settings,
+        &shot_mode,
         &near_exposure_us,
     );
     let b = usb_snd_loop(
@@ -144,7 +145,7 @@ pub async fn object_mode<'a, P: Platform>(
         &motion,
         &reports,
         &streams_on,
-        &impact_settings,
+        &shot_mode,
     );
     let d = obj_loop(
         near,
@@ -195,7 +196,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
     usb_configured: UsbConfigHandle,
     control: &mut Control,
     l2cap_channels: &P::L2capChannels,
-    impact_settings: &ImpactSettings,
+    shot_mode: &Cell<Mode>,
     near_exposure_us: &Cell<Option<u32>>,
 ) -> Result<ImageStart, Paj7025Error<DeviceError<Error, Infallible>>> {
     // A cancelled USB read loses the packets the driver already copied, so the reader runs for
@@ -341,8 +342,14 @@ async fn usb_rcv_loop<'d, P: Platform>(
                             }
                             Request::WriteConfig(value) => {
                                 control.settings.general.set_general_config(&value);
-                                impact_settings.set(&control.settings.general);
+                                shot_mode.set(control.settings.general.shot_mode());
                                 Ok(Response::Ok)
+                            }
+                            Request::SetShotDetectionMode(mode) => {
+                                let general = &mut control.settings.general;
+                                let set = general.set_shot_detection_mode(mode);
+                                shot_mode.set(general.shot_mode());
+                                set.map(|()| Response::Ok)
                             }
                             Request::FlashSettings => {
                                 control.settings.pajs = PajsSettings::read_from_pajs(
@@ -509,13 +516,12 @@ async fn imu_loop<P: Platform>(
     motion: &RefCell<ImuBatcher>,
     reports: &Reports,
     streams_on: &impl Fn() -> StreamSet,
-    impact_settings: &ImpactSettings,
+    shot_mode: &Cell<Mode>,
 ) {
     const G: f32 = 9.806_65;
     const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
 
-    // Last impact time, for the suppression window.
-    let mut last_impact_ts_micros: Option<u32> = None;
+    let mut detector = Detector::new(shot_mode.get());
 
     loop {
         if !imu.has_pending_data() {
@@ -558,28 +564,18 @@ async fn imu_loop<P: Platform>(
             reports.push(UnitMsg::ImuBatch(batch));
         }
 
-        // Impact threshold is in m/s^2.
-        if streams_on().impact {
-            let accel_magnitude_ms2 = accel.magnitude();
-
-            let threshold_ms2 = impact_settings.threshold() as f32;
-            if accel_magnitude_ms2 >= threshold_ms2 {
-                let suppress_us = (impact_settings.suppress_ms() as u32) * 1000;
-                let should_send = match last_impact_ts_micros {
-                    Some(last_ts) => {
-                        let elapsed = ts_micros.wrapping_sub(last_ts);
-                        elapsed >= suppress_us
-                    }
-                    None => true,
-                };
-
-                if should_send {
-                    last_impact_ts_micros = Some(ts_micros);
-                    reports.push(UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
-                        timestamp: ts_micros,
-                    }));
-                }
-            }
+        detector.set_mode(shot_mode.get());
+        let shot = detector.update(&Sample {
+            timestamp_us: ts_micros,
+            accel,
+            gyro,
+        });
+        if let Some(shot) = shot
+            && streams_on().impact
+        {
+            reports.push(UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
+                timestamp: shot.timestamp_us,
+            }));
         }
     }
 }
@@ -743,34 +739,4 @@ impl From<EndpointError> for TransferError {
 
 fn image_status(generation: u32, status: ImageStatusCode) -> UnitMsg {
     UnitMsg::ImageStatus(ImageStatus { generation, status })
-}
-
-/// The general settings that `imu_loop` needs while the request loop may change them.
-struct ImpactSettings {
-    threshold: AtomicU8,
-    suppress_ms: AtomicU8,
-}
-
-impl ImpactSettings {
-    fn new(settings: &crate::settings::GeneralSettings) -> Self {
-        Self {
-            threshold: AtomicU8::new(settings.impact_threshold),
-            suppress_ms: AtomicU8::new(settings.suppress_ms),
-        }
-    }
-
-    fn threshold(&self) -> u8 {
-        self.threshold.load(Ordering::Relaxed)
-    }
-
-    fn suppress_ms(&self) -> u8 {
-        self.suppress_ms.load(Ordering::Relaxed)
-    }
-
-    fn set(&self, settings: &crate::settings::GeneralSettings) {
-        self.threshold
-            .store(settings.impact_threshold, Ordering::Relaxed);
-        self.suppress_ms
-            .store(settings.suppress_ms, Ordering::Relaxed);
-    }
 }

@@ -16,7 +16,9 @@ use embassy_futures::join::{join, join4};
 use embassy_nrf::nvmc::Nvmc;
 use embassy_time::{Duration, Timer};
 use embedded_hal_bus::spi::DeviceError;
+use odyssey_cv::shots::Mode;
 use odyssey_protocol::defaults;
+use odyssey_protocol::v1::{Error, ShotDetectionMode, ShotDetectionModes};
 use odyssey_protocol::wire::{CameraCalibrationParams, StereoCalibrationParams};
 use paj7025::Paj7025Error;
 use static_cell::StaticCell;
@@ -542,6 +544,9 @@ pub struct GeneralSettings {
     pub name: heapless::String<32>,
     // CBOR index 9 held the IMU report rate in settings saved by nightly firmware of December
     // 2026. Decoding skips it, and a new field must not use it.
+    /// The code of the [`ShotDetectionMode`]. Settings that earlier firmware saved have none.
+    #[n(10)]
+    pub shot_detection_mode: Option<u16>,
 }
 
 impl Default for GeneralSettings {
@@ -556,11 +561,33 @@ impl Default for GeneralSettings {
             stereo_iso: Default::default(),
             transport_mode: odyssey_protocol::control::device::TransportMode::Ble,
             name: heapless::String::new(),
+            shot_detection_mode: None,
         }
     }
 }
 
 impl GeneralSettings {
+    pub fn shot_detection_modes(&self) -> ShotDetectionModes {
+        let available = [ShotDetectionMode::Threshold, ShotDetectionMode::Smart];
+        ShotDetectionModes::from_saved(self.shot_detection_mode, available)
+    }
+
+    pub fn set_shot_detection_mode(&mut self, mode: ShotDetectionMode) -> Result<(), Error> {
+        self.shot_detection_mode = Some(self.shot_detection_modes().code_for(mode)?);
+        Ok(())
+    }
+
+    /// What counts as a shot.
+    pub fn shot_mode(&self) -> Mode {
+        if self.shot_detection_modes().selected == ShotDetectionMode::Smart {
+            return Mode::Smart;
+        }
+        Mode::Threshold {
+            accel: f32::from(self.impact_threshold),
+            gap_us: u32::from(self.suppress_ms) * 1_000,
+        }
+    }
+
     pub fn set_general_config(&mut self, config: &odyssey_protocol::v1::ConfigValue) {
         use odyssey_protocol::v1::ConfigValue as CV;
         match *config {

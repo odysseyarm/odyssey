@@ -6,6 +6,7 @@
 
 use odyssey_hub_common::device::Device;
 use odyssey_hub_server::{HubDevice, HubService, ImpactSetting};
+use odyssey_protocol::v1::ShotDetectionModes;
 use odyssey_protocol::{Port, paj7025};
 
 use super::field_issue::{FieldIssue, invalid_status};
@@ -71,6 +72,8 @@ impl SensorValues {
 /// Everything behind the settings form, as the text the user sees and edits.
 #[derive(Default)]
 pub(super) struct SettingsForm {
+    /// `None` until it was read.
+    pub(super) shot_detection: Option<ShotDetectionModes>,
     pub(super) impact_threshold: String,
     pub(super) suppress_ms: String,
     pub(super) paj_near_field: PajState,
@@ -100,6 +103,7 @@ fn write_failure(log_context: &str, action: &str, error: &eros::ErrorUnion) -> O
 
 /// The device settings a load read, as form text. Empty where the read failed.
 struct GeneralFields {
+    shot_detection: Option<ShotDetectionModes>,
     impact_threshold: String,
     suppress_ms: String,
 }
@@ -138,11 +142,17 @@ pub(super) struct WriteJob {
 }
 
 impl SettingsForm {
+    fn parse_general(&self) -> Result<GeneralValues, Vec<FieldIssue>> {
+        general_parse(
+            self.shot_detection.as_ref(),
+            &self.impact_threshold,
+            &self.suppress_ms,
+        )
+    }
+
     /// The issues in the general fields, empty when they are all valid.
     pub(super) fn general_issues(&self) -> Vec<FieldIssue> {
-        general_parse(&self.impact_threshold, &self.suppress_ms)
-            .err()
-            .unwrap_or_default()
+        self.parse_general().err().unwrap_or_default()
     }
 
     /// Whether any field the device would receive is invalid.
@@ -166,6 +176,11 @@ impl SettingsForm {
     pub(super) fn restore_defaults(&mut self, sensors: Option<SensorFamily>) {
         if self.loading {
             return;
+        }
+        if let Some(modes) = &mut self.shot_detection
+            && let Some(&default) = modes.available.first()
+        {
+            modes.selected = default;
         }
         self.impact_threshold = DEFAULT_GENERAL_VALUE.into();
         self.suppress_ms = DEFAULT_GENERAL_VALUE.into();
@@ -204,6 +219,7 @@ impl SettingsForm {
     /// Applies what a load found.
     pub(super) fn finish_load(&mut self, outcome: LoadOutcome) {
         if let Some(general) = outcome.general {
+            self.shot_detection = general.shot_detection;
             self.impact_threshold = general.impact_threshold;
             self.suppress_ms = general.suppress_ms;
         }
@@ -258,16 +274,15 @@ impl SettingsForm {
             }
             .into(),
         );
-        let snapshot =
-            general_parse(&self.impact_threshold, &self.suppress_ms).and_then(|general| {
-                SensorValues::parse(
-                    target.tunable_sensors(),
-                    &self.paj_near_field,
-                    &self.paj_wide_field,
-                    &self.pag,
-                )
-                .map(|sensors| (general, sensors))
-            });
+        let snapshot = self.parse_general().and_then(|general| {
+            SensorValues::parse(
+                target.tunable_sensors(),
+                &self.paj_near_field,
+                &self.paj_wide_field,
+                &self.pag,
+            )
+            .map(|sensors| (general, sensors))
+        });
         match snapshot {
             Ok((general, sensors)) => Some(WriteJob {
                 service,
@@ -324,6 +339,7 @@ pub(super) async fn read_from_device(job: LoadJob) -> LoadOutcome {
 
 async fn read_general(device: Option<&HubDevice>, failure: &mut Option<OpStatus>) -> GeneralFields {
     let mut fields = GeneralFields {
+        shot_detection: None,
         impact_threshold: String::new(),
         suppress_ms: String::new(),
     };
@@ -336,6 +352,15 @@ async fn read_general(device: Option<&HubDevice>, failure: &mut Option<OpStatus>
         );
         return fields;
     };
+    match device.shot_detection_modes().await {
+        Ok(modes) => fields.shot_detection = Some(modes),
+        Err(error) => record_failure(
+            failure,
+            "reading shot detection mode",
+            "read the shot detection mode",
+            &error.into(),
+        ),
+    }
     match device.impact_setting(ImpactSetting::Threshold).await {
         Ok(value) => fields.impact_threshold = value.to_string(),
         Err(error) => record_failure(
@@ -349,8 +374,8 @@ async fn read_general(device: Option<&HubDevice>, failure: &mut Option<OpStatus>
         Ok(value) => fields.suppress_ms = value.to_string(),
         Err(error) => record_failure(
             failure,
-            "reading suppress time",
-            "read the minimum impact gap",
+            "reading shot detection delay",
+            "read the shot detection delay",
             &error.into(),
         ),
     }
@@ -451,9 +476,30 @@ async fn write_sensors(device: &HubDevice, sensors: Option<SensorValues>) -> Res
 
 #[cfg(test)]
 mod tests {
+    use odyssey_protocol::v1::ShotDetectionMode;
+
     use super::super::field_issue::test_support::issues;
     use super::super::paj_state::PAJ_EXPOSURE;
     use super::*;
+
+    #[test]
+    fn the_defaults_choose_the_trackers_default_shot_detection_mode() {
+        let both = [ShotDetectionMode::Threshold, ShotDetectionMode::Smart];
+        for (before, after) in [
+            (
+                Some(ShotDetectionModes::from_saved(Some(1), both)),
+                Some(ShotDetectionModes::from_saved(None, both)),
+            ),
+            (None, None),
+        ] {
+            let mut form = SettingsForm {
+                shot_detection: before,
+                ..SettingsForm::default()
+            };
+            form.restore_defaults(None);
+            assert_eq!(form.shot_detection, after);
+        }
+    }
 
     #[test]
     fn invalid_wide_field_rejects_the_complete_sensor_snapshot() {

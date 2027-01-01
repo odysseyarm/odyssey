@@ -16,7 +16,7 @@ Enter the pinned environment from the repository root:
 nix develop
 ```
 
-Host applications depend on the private `odyssey-cv` repository. To build them, you need access to the revision pinned by the lockfiles. The standalone SDK and firmware workspaces do not require that source. See [build environments and caches](docs/development/builds.md) for prerequisites and specialized shells.
+Host applications and tracker firmware depend on the private `odyssey-cv` repository. To build them, you need access to the revision pinned by the lockfiles. The standalone SDK and the other firmware do not require that source. See [build environments and caches](docs/development/builds.md) for prerequisites and specialized shells.
 
 ## Check a change
 

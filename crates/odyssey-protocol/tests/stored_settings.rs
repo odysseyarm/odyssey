@@ -1,4 +1,4 @@
-//! Settings saved while they still held the IMU report rate must keep decoding without it.
+//! Settings that other firmware versions saved must keep decoding.
 
 #![cfg(feature = "minicbor")]
 
@@ -76,4 +76,40 @@ fn settings_saved_with_a_report_rate_decode_without_it() {
     let bytes = minicbor::to_vec(expected).expect("encodes");
     let decoded: AccelConfig = minicbor::decode(&bytes).expect("current bytes decode");
     assert_eq!(decoded, expected);
+}
+
+/// Mirrors the end of the firmware `GeneralSettings` before a choice of shot detection.
+#[derive(Debug, Encode, Decode, PartialEq)]
+struct WithoutShotDetection {
+    #[n(8)]
+    name: String,
+}
+
+/// Mirrors the end of it now. Index 9 held the report rate.
+#[derive(Debug, Encode, Decode, PartialEq)]
+struct WithShotDetection {
+    #[n(8)]
+    name: String,
+    #[n(10)]
+    shot_detection: Option<u16>,
+}
+
+#[test]
+fn settings_saved_without_shot_detection_decode_with_it_unset() {
+    let name = || "Left gun".to_owned();
+    let earlier = minicbor::to_vec(WithoutShotDetection { name: name() }).expect("encodes");
+    for shot_detection in [None, Some(0), Some(1), Some(300)] {
+        let current = WithShotDetection {
+            name: name(),
+            shot_detection,
+        };
+        let bytes = minicbor::to_vec(&current).expect("encodes");
+        assert_eq!(bytes == earlier, shot_detection.is_none());
+        let decoded: WithShotDetection = minicbor::decode(&bytes).expect("current bytes decode");
+        assert_eq!(decoded, current);
+        // A tracker can go back to the earlier firmware.
+        let decoded: WithoutShotDetection =
+            minicbor::decode(&bytes).expect("earlier firmware decodes");
+        assert_eq!(decoded.name, current.name);
+    }
 }

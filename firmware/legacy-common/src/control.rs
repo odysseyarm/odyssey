@@ -51,7 +51,8 @@ impl Handled {
 
 impl Control {
     /// Answers `request` unless it needs the sensors (registers, streams, image capture,
-    /// calibration writes, flash of the sensor settings), which come back as `Err`.
+    /// calibration writes, what counts as a shot, flash of the sensor settings), which come back as
+    /// `Err`.
     pub(crate) async fn handle(
         &mut self,
         id: u16,
@@ -104,6 +105,10 @@ impl Control {
             Request::ReadProp(prop) => Handled::answer(self.read_prop(prop).map(Response::Prop)),
             Request::ReadConfig(config) => {
                 Handled::answer(self.read_config(config).map(Response::Config))
+            }
+            Request::GetShotDetectionModes => {
+                let modes = self.settings.general.shot_detection_modes();
+                Handled::answer(Ok(Response::ShotDetectionModes(modes)))
             }
             Request::SetName(name) => {
                 defmt::info!("[control] SetName: {:?}", name.as_str());
@@ -172,6 +177,7 @@ impl Control {
             | Request::StreamUpdate(_)
             | Request::ImageCommand(_)
             | Request::WriteConfig(_)
+            | Request::SetShotDetectionMode(_)
             | Request::FlashSettings) => return Err(sensor),
         })
     }

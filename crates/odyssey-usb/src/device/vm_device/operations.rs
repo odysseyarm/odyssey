@@ -3,7 +3,7 @@
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::v1::{
     BondRecord, BondRef, BondSlot, BondedDevice, ConfigId, ConfigValue, PairingStart, Prop, PropId,
-    Request, Response, Vendor, VendorData,
+    Request, Response, ShotDetectionMode, ShotDetectionModes, Vendor, VendorData,
 };
 use odyssey_protocol::{DeviceName, FirmwareVersion, Port, Register, WriteRegister, ota};
 
@@ -200,6 +200,32 @@ impl VmDevice {
     /// Returns transport, timeout, or device-refusal errors.
     pub async fn write_config(&self, value: ConfigValue) -> Result<()> {
         self.core.request_ok(Request::WriteConfig(value)).await
+    }
+
+    /// Reads the shot detection modes of the tracker. Firmware without the request only has the
+    /// threshold.
+    ///
+    /// # Errors
+    /// Returns transport, timeout, request-slot, or unexpected-reply errors.
+    pub async fn shot_detection_modes(&self) -> Result<ShotDetectionModes> {
+        match self.core.request(Request::GetShotDetectionModes).await {
+            Ok(Response::ShotDetectionModes(modes)) => Ok(modes),
+            Err(Error::Device(odyssey_protocol::v1::Error::Unsupported)) => Ok(
+                ShotDetectionModes::from_saved(None, [ShotDetectionMode::Threshold]),
+            ),
+            Ok(other) => Err(Error::unexpected(&other)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Chooses the shot detection mode and waits for the acknowledgement.
+    ///
+    /// # Errors
+    /// Returns transport, timeout, or device-refusal errors.
+    pub async fn set_shot_detection_mode(&self, mode: ShotDetectionMode) -> Result<()> {
+        self.core
+            .request_ok(Request::SetShotDetectionMode(mode))
+            .await
     }
 
     /// Reads each configuration section.

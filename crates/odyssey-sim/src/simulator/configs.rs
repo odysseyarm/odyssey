@@ -2,13 +2,15 @@
 
 use odyssey_protocol::defaults;
 use odyssey_protocol::v1::{
-    AccelConfig, CameraConfig, ConfigId, ConfigValue, Error, GyroConfig, StereoConfig,
+    AccelConfig, CameraConfig, ConfigId, ConfigValue, Error, GyroConfig, ShotDetectionMode,
+    ShotDetectionModes, StereoConfig,
 };
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Configs {
     impact_threshold: u8,
     pub(crate) suppress_ms: u8,
+    pub(crate) shot_detection_mode: ShotDetectionMode,
     accel: AccelConfig,
     gyro: GyroConfig,
     pub(crate) camera_nf: CameraConfig,
@@ -17,10 +19,16 @@ pub(crate) struct Configs {
 }
 
 impl Configs {
+    pub(crate) fn shot_detection_modes(&self) -> ShotDetectionModes {
+        let available = [ShotDetectionMode::Threshold, ShotDetectionMode::Smart];
+        ShotDetectionModes::from_saved(Some(self.shot_detection_mode.code()), available)
+    }
+
     pub(crate) fn new(camera: CameraConfig) -> Self {
         Self {
             impact_threshold: defaults::IMPACT_THRESHOLD,
             suppress_ms: defaults::SUPPRESS_MS,
+            shot_detection_mode: ShotDetectionMode::Threshold,
             accel: odyssey_protocol::AccelConfig::default().into(),
             gyro: GyroConfig::default(),
             camera_nf: camera,

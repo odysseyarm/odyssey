@@ -21,7 +21,7 @@ use odyssey_protocol::v1::rpc::{self, ERROR_KEY};
 use odyssey_protocol::v1::{
     BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, Channel, DeviceKind, Error, Hello,
     HostHello, HostMsg, Link, MAX_RELAYED_TRANSFER, PairingError, PairingResult, PerLink, Prop,
-    PropId, Request, Response, StreamSet, Streams, UnitMsg,
+    PropId, Request, Response, ShotDetectionMode, StreamSet, Streams, UnitMsg,
 };
 use odyssey_protocol::{
     BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatcher, List, Port, ProductId,
@@ -575,9 +575,12 @@ impl Unit {
     }
 
     pub(crate) fn shot(&mut self, io: &mut Io<'_>) {
-        if self.last_shot.is_none_or(|time| {
-            io.now_ms.saturating_sub(time) >= u64::from(self.configs.suppress_ms)
-        }) {
+        // Only the threshold has a gap to set.
+        if self.configs.shot_detection_mode != ShotDetectionMode::Threshold
+            || self.last_shot.is_none_or(|time| {
+                io.now_ms.saturating_sub(time) >= u64::from(self.configs.suppress_ms)
+            })
+        {
             self.last_shot = Some(io.now_ms);
             self.shots = self.shots.wrapping_add(1);
             if self.wanted().impact {
@@ -785,6 +788,14 @@ impl Unit {
                 if !sensor.set_tracking_exposure(&mut self.registers, pair) {
                     return Err(Error::InvalidArgument);
                 }
+                Response::Ok
+            }
+            Request::GetShotDetectionModes => {
+                Response::ShotDetectionModes(self.configs.shot_detection_modes())
+            }
+            Request::SetShotDetectionMode(mode) => {
+                self.configs.shot_detection_modes().code_for(mode)?;
+                self.configs.shot_detection_mode = mode;
                 Response::Ok
             }
             Request::FlashSettings => {

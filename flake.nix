@@ -21,7 +21,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     odyssey-cv = {
-      url = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git?ref=main&rev=73cbb7c80ef15f6fb2e7982cb55e4ca8b4d24021";
+      url = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git?ref=main&rev=83344bdd883ce2cebe95d0a31c14a43e026dd641";
       flake = false;
     };
   };
