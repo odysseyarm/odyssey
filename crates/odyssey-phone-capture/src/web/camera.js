@@ -1,7 +1,7 @@
 // The live camera: leads to the three places and takes the photos by itself.
 import { find, outline, pause, quarters, shape } from './dom.js';
 import { makePace } from './pace.js';
-import { PLACES } from './steps.js';
+import { PLACES, shutterPlace } from './steps.js';
 
 /** @typedef {import('./types').Place} Place */
 /** @typedef {import('./types').Progress} Progress */
@@ -28,14 +28,15 @@ export function makeCamera(phone, page) {
   const turn = find(SVGElement, '#turn', section);
   const words = find(HTMLElement, '#hint', section);
   const button = find(HTMLButtonElement, '#shutter', section);
+  const count = find(HTMLElement, '#count', section);
   const spots = PLACES.map(({ id, at: [cx, cy] }) => ({ id, spot: shape('circle', { class: 'place', cx, cy, r: 6 }) }));
   find(SVGSVGElement, '#map', section).append(...spots.map(({ spot }) => spot));
 
   // Everything that belongs to the camera ends with this.
   /** @type {AbortController | undefined} */
   let running;
-  /** The place that the directions lead to. @type {Place | null} */
-  let toward = null;
+  /** @type {Place | undefined} */
+  let target;
   /** How many quarters the words are turned to the right. */
   let turns = 0;
 
@@ -47,8 +48,11 @@ export function makeCamera(phone, page) {
   /** @param {Place | null} [now] */
   const mark = (now) => {
     const missing = page.missing();
+    target = shutterPlace(missing, now ?? null);
+    const text = `${PLACES.length - missing.length} of ${PLACES.length} saved`;
+    if (count.textContent !== text) count.textContent = text;
     for (const { id, spot } of spots) {
-      spot.setAttribute('class', `place ${missing.includes(id) ? (id === now ? 'now' : '') : 'done'}`);
+      spot.setAttribute('class', `place ${missing.includes(id) ? (id === target ? 'now' : '') : 'done'}`);
     }
   };
 
@@ -111,7 +115,7 @@ export function makeCamera(phone, page) {
     }
     if (progress.result) stop();
     await page.took(place, photo, progress);
-    hint(problem ?? 'Photo taken');
+    hint(problem ?? `Photo from the ${place} saved`);
     mark();
   };
 
@@ -131,8 +135,10 @@ export function makeCamera(phone, page) {
       try {
         const seen = await grab();
         const { look, picture } = await phone.look(seen.picture);
-        if (end.aborted) return;
-        toward = look.toward;
+        if (end.aborted || page.isBusy()) {
+          picture?.close();
+          continue;
+        }
         const { asks, still } = pace.follow(look, performance.now());
         hint(asks && look.turn ? look.turn : look.hint);
         ring(still);
@@ -145,7 +151,7 @@ export function makeCamera(phone, page) {
         outline(marks, look, true);
         mark(look.toward);
         const place = look.take;
-        if (still === 1 && place && picture && !page.isBusy()) {
+        if (still === 1 && place && picture) {
           tried = true;
           await page.whileBusy(async () => {
             const { problem, taken } = await phone.take(place, await shots(end, { ...seen, picture }));
@@ -154,6 +160,8 @@ export function makeCamera(phone, page) {
           });
           pace.restart();
           ring(0);
+        } else {
+          picture?.close();
         }
       } catch (error) {
         // Such as a picture from a camera that was just turned off.
@@ -194,7 +202,12 @@ export function makeCamera(phone, page) {
       stop();
       throw error;
     }
-    hint('Point the phone at the screen, with the whole screen in view.');
+    turns = 0;
+    section.style.setProperty('--turns', '0');
+    over.classList.remove('across');
+    turn.setAttribute('hidden', '');
+    marks.replaceChildren();
+    hint('Fit the whole screen and all six markers in the picture.');
     mark();
     await fillPhone();
     if (signal.aborted) return;
@@ -210,7 +223,7 @@ export function makeCamera(phone, page) {
 
   // Takes a photo right now, good or not.
   const shutter = () => page.whileBusy(async () => {
-    const place = toward ?? page.missing()[0];
+    const place = target;
     if (!place || !running) return;
     try {
       await took(place, await phone.snap(place, await shots(running.signal)));

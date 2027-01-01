@@ -3,6 +3,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { quarters } from '../../src/web/dom.js';
+import { shutterPlace } from '../../src/web/steps.js';
+
+test('the shutter starts in the middle and never overwrites a saved photo between camera frames', () => {
+  assert.equal(shutterPlace(['left', 'middle', 'right'], null), 'middle');
+  assert.equal(shutterPlace(['left', 'middle', 'right'], 'right'), 'right');
+  assert.equal(shutterPlace(['left', 'right'], 'middle'), 'left');
+  assert.equal(shutterPlace(['right'], null), 'right');
+  assert.equal(shutterPlace([], 'right'), undefined);
+});
 
 test('the words follow the screen when the page does not turn with the phone', () => {
   /** A screen that is a little crooked, in a picture that is turned to the right by `turns`. */

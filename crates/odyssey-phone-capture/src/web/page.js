@@ -18,14 +18,14 @@ import { makeSteps, PLACES } from './steps.js';
  */
 
 const LOCAL = location.protocol === 'http:';
-const TITLE = 'Take three photos of the screen';
-const PHOTO_INTRO = 'Fit the whole screen and all six markers in each photo. Hold the phone sideways, stand as close as that allows, and turn off the flash and the zoom.';
-const LIVE_INTRO = 'Point the camera at the screen and hold the phone still. It takes a photo from the middle and from both sides by itself.';
-const ASKS = 'If the browser asks for motion and orientation, allow it, so that Odyssey knows whether the screen leans.';
-const STRAIGHT = 'Assuming the screen is straight, not leaning forward, back or to a side.';
+const PHOTO_INTRO = 'Hold the phone sideways. Get as close as you can with the whole screen and all six markers in view. Turn off the flash and zoom.';
+const LIVE_INTRO = 'Start in the middle. Keep the whole screen and all six markers in view. Hold still for about a second at each spot. Odyssey takes the photos automatically.';
+const STRAIGHT = "Odyssey couldn't measure the tilt, so it will treat the screen as upright.";
 
 const title = find(HTMLElement, '#title');
 const intro = find(HTMLElement, '#intro');
+const plan = find(HTMLElement, '#plan');
+const permission = find(HTMLElement, '#permission');
 const link = find(HTMLElement, '#link');
 const note = find(HTMLElement, '#note');
 const result = find(HTMLElement, '#result');
@@ -43,7 +43,7 @@ let live = false;
 /** @type {Progress} */
 let last = { photos: [], result: null };
 /** Shows what became of a finished calibration. */
-let report = () => say(result, 'good', 'Screen measured');
+let report = () => say(result, 'good', 'If the circles match, select Save calibration on the computer.');
 /** What the buttons for the live camera do. @type {(place?: Place) => Promise<void>} */
 let again = async () => {};
 
@@ -62,7 +62,7 @@ async function whileBusy(job) {
   const count = (change) => {
     jobs += change;
     const busy = jobs > 0;
-    for (const button of [start, shutter, restart]) button.disabled = busy;
+    for (const button of [start, shutter, restart, correct]) button.disabled = busy;
     for (const card of steps.cards) card.disable(busy);
     chooser.disable(busy);
   };
@@ -94,7 +94,13 @@ function send(place, file) {
       return;
     }
     try {
-      show(await meter.photo(place, card.canvas));
+      const progress = await meter.photo(place, card.canvas);
+      show(progress);
+      if (!progress.result) {
+        const left = missing();
+        const next = left.includes(place) ? place : left[0];
+        if (next) steps.card(next).item.scrollIntoView({ block: 'start' });
+      }
     } catch (error) {
       console.error(error);
       say(card.message, 'bad', `${meter.lost} Then take the photo again.`);
@@ -144,19 +150,48 @@ function show(progress) {
   }
   clearResult();
   const others = (outcome?.choices.length ?? 0) > MARKERS;
-  title.textContent = solved ? 'Finish on the computer' : TITLE;
-  if (solved) {
-    intro.textContent = `Check that every circle is on a marker. If one is on something else, ${others ? 'choose the markers yourself' : 'turn that light off or cover it and take the photos again'}.`;
-    say(note, 'warn', outcome?.assumes_straight ? STRAIGHT : '');
-    report();
-  } else {
-    intro.textContent = live ? LIVE_INTRO : PHOTO_INTRO;
-    say(result, 'warn', outcome?.problem ?? '');
-  }
+  plan.hidden = !live || photos.length > 0;
+  permission.hidden = true;
+  list.hidden = live && photos.length === 0;
   restart.hidden = !(live && outcome && !solved);
   correct.hidden = !(solved && others);
-  if (outcome?.choose) openChooser();
-  if (outcome) (solved ? title : result).scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (outcome) {
+    start.hidden = true;
+    title.textContent = solved || outcome.choose ? 'Check the markers' : 'Check the photos';
+    intro.textContent = '';
+    say(note, 'muted', outcome.assumes_straight ? STRAIGHT : '');
+    if (solved) {
+      intro.textContent = others
+        ? 'Check each photo. If a circle is on the wrong light, choose the six markers.'
+        : 'Check each photo. If a circle is on the wrong light, cover that light and take the photo again.';
+      report();
+    } else {
+      say(result, 'warn', outcome.problem ?? '');
+      if (outcome.choose) openChooser();
+    }
+    title.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  } else {
+    title.textContent = 'Take three photos';
+    intro.textContent = live ? LIVE_INTRO : PHOTO_INTRO;
+    start.classList.remove('again');
+    if (!photos.length && delivered !== 'none') {
+      plan.hidden = true;
+      title.textContent = 'Screen measured';
+      if (live) {
+        intro.textContent = 'Odyssey kept the result from your last visit.';
+        start.textContent = 'Measure again';
+        start.classList.add('again');
+      }
+      report();
+    } else if (live && photos.length) {
+      const left = missing();
+      title.textContent = `${PLACES.length - left.length} of ${PLACES.length} photos saved`;
+      intro.textContent = left.length === 1
+        ? `Resume the camera to take the photo from the ${left[0]}.`
+        : 'Resume the camera and follow the directions for the remaining photos.';
+    }
+  }
 }
 
 /** The places that still need a photo. */
@@ -173,7 +208,7 @@ function missing() {
 function stop(what, why) {
   title.textContent = what;
   intro.textContent = why;
-  for (const element of [list, start]) element.hidden = true;
+  for (const element of [list, start, plan, permission]) element.hidden = true;
 }
 
 const failed = () => stop("Couldn't start", "Reload the page. If that doesn't help, update the phone's software or open the page in another browser.");
@@ -183,6 +218,7 @@ async function onComputer() {
   intro.textContent = PHOTO_INTRO;
   const { computer, photo, progress } = await import('./computer.js');
   meter = computer;
+  list.hidden = false;
   try {
     // Phones often reload the page after the camera app. It then picks up where it was.
     const before = await progress();
@@ -211,8 +247,13 @@ async function onPhone() {
     stop('This browser is too old', "Update the phone's software or open the page in another browser.");
     return;
   }
-  intro.textContent = asksForMotion ? `${LIVE_INTRO} ${ASKS}` : LIVE_INTRO;
-  list.hidden = true;
+  intro.textContent = LIVE_INTRO;
+  plan.hidden = false;
+  permission.textContent = asksForMotion
+    ? "Allow camera access when asked. Motion and orientation let Odyssey measure the screen's tilt."
+    : 'Allow camera access when your browser asks.';
+  permission.hidden = false;
+  say(link, 'muted', 'Preparing the camera…');
 
   /** @type {import('./phone.js').Phone} */
   let phone;
@@ -220,6 +261,7 @@ async function onPhone() {
     phone = await openPhone(invite, { changed: deliver, linked });
   } catch (error) {
     console.error(error);
+    say(link, '', '');
     const why = error instanceof Error ? error.message : '';
     if (why === 'newer') stop('This page is out of date', 'Connect the phone to the internet, then reload the page.');
     else if (why === 'older') stop('Odyssey is out of date', 'Update Odyssey on the computer, then scan the new code.');
@@ -228,6 +270,7 @@ async function onPhone() {
     return;
   }
   const { outbox } = phone;
+  say(link, '', '');
   meter = phone;
   report = () => deliver(outbox.status(), outbox.code());
 
@@ -237,7 +280,6 @@ async function onPhone() {
     live = false;
     touched = true;
     start.hidden = true;
-    list.hidden = false;
     show(last);
     if (why) say(note, 'warn', why);
   };
@@ -250,25 +292,29 @@ async function onPhone() {
       await steps.card(place).paint(photo);
       show(progress);
     },
-    stopped: () => { start.hidden = missing().length === 0; },
+    stopped: () => {
+      start.hidden = missing().length === 0;
+      if (last.photos.length) start.textContent = 'Resume camera';
+      start.focus();
+    },
     failed: () => usePhotos(phone.lost),
   });
 
   const startCamera = () => whileBusy(async () => {
     touched = true;
-    if (await useMotion()) say(note, 'warn', STRAIGHT);
+    say(note, 'warn', await useMotion() ? STRAIGHT : '');
     try {
       await camera.start();
     } catch (error) {
       console.error(error);
       usePhotos(error instanceof Error && error.name === 'NotAllowedError'
-        ? "The camera is blocked for this page. Allow it in the browser's settings and reload the page, or take the photos with the buttons below."
+        ? "Camera access is blocked. Use the buttons below or allow access in your browser settings and reload."
         : "Couldn't open the live camera. Take the photos with the buttons below.");
       return;
     }
+    if (!camera.isOn()) return;
     live = true;
     start.hidden = true;
-    list.hidden = false;
     show(last);
   });
 
@@ -286,21 +332,25 @@ async function onPhone() {
   start.addEventListener('click', startCamera);
   restart.addEventListener('click', () => again());
 
-  if (outbox.resume()) {
-    title.textContent = 'Finish on the computer';
-    intro.textContent = 'This phone measured the screen before. To measure it again, start the camera.';
-  }
-  if (navigator.mediaDevices) start.hidden = false;
-  else usePhotos('');
+  const resumed = outbox.resume();
+  if (navigator.mediaDevices) {
+    start.hidden = false;
+    if (resumed) {
+      live = true;
+      show(last);
+    }
+  } else usePhotos('');
 }
 
-/** Whether the page has reached the computer. */
-let reached = false;
+/** @type {boolean | undefined} */
+let connected;
 
-/** @param {boolean} open */
+/** @param {boolean | undefined} open */
 function linked(open) {
-  if (open) say(link, 'good', 'Connected to the computer');
-  else say(link, 'muted', reached ? '' : 'Looking for the computer…');
+  connected = open;
+  if (delivered !== 'none' || open === undefined) say(link, '', '');
+  else if (open) say(link, 'good', 'Connected to the computer');
+  else say(link, 'muted', 'Looking for the computer. You can take photos now.');
 }
 
 /** @type {import('./outbox.js').Status} */
@@ -312,31 +362,30 @@ let delivered = 'none';
  * @param {string | undefined} code
  */
 function deliver(status, code) {
-  const news = status !== delivered;
   delivered = status;
-  reached = status === 'received';
+  linked(connected);
   typed.hidden = status !== 'stuck';
   switch (status) {
     case 'none':
+      say(result, '', '');
       break;
     case 'sending':
-      say(result, 'good', 'Screen measured. Sending the result to the computer…');
+      say(result, 'muted', 'Sending the result to the computer…');
       break;
     case 'received':
-      say(result, 'good', 'Screen measured. The result is on the computer.');
+      say(result, 'good', 'Result sent. Review it on the computer and select Save calibration.');
       break;
     case 'refused':
       say(result, 'bad', "The computer couldn't use this result. Take the photos again.");
       break;
     case 'stuck': {
-      say(result, 'warn', "Screen measured, but the result isn't on the computer yet.");
+      say(result, 'warn', "The computer hasn't received the result yet.");
       find(HTMLElement, '#code').replaceChildren(...(code ?? '').split(' ').flatMap((group) => {
         const part = document.createElement('span');
         part.textContent = group;
         return [part, ' '];
       }));
-      find(HTMLDetailsElement, 'details', typed).hidden = !code;
-      if (news) typed.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      find(HTMLElement, '#manual', typed).hidden = !code;
     }
   }
 }
