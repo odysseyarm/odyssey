@@ -31,6 +31,7 @@ mod sdk_download;
 pub(crate) mod settings;
 mod setup;
 mod ui;
+mod upright;
 pub(crate) mod wizard;
 pub(crate) mod worker;
 

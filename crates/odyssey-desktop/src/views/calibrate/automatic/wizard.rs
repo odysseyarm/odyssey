@@ -49,7 +49,6 @@ use odyssey_common::{ScreenCalibration, ScreenId};
 use odyssey_hub_common::config::UiState;
 use odyssey_hub_server::MarkerHold;
 use odyssey_phone_capture::Place;
-pub(super) use phone::area_of;
 use phone::picture_of;
 pub(crate) use phone::{Files, Pages, Phone, PhoneResult};
 pub(crate) use stage::Stage;
