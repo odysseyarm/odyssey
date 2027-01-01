@@ -1253,8 +1253,8 @@ def shot_timing() -> None:
         266,
         "Finding the aimpoint at the moment of the shot",
         "A timeline. Tracking events arrive every few milliseconds. The trigger breaks; the "
-        "impact is detected a little later, after the shot delay. Subtract the shot delay "
-        "from the impact's timestamp and use the tracking event closest to that time.",
+        "impact is detected a little later. Subtract the shot lookback from the impact's "
+        "timestamp and use the tracking event closest to that time.",
     )
     y = 124
     x0, x1 = 40, 720
@@ -1281,7 +1281,7 @@ def shot_timing() -> None:
         s,
         (shot + impact) / 2,
         by + 22,
-        "shot delay (set per device)",
+        "shot lookback (set per device)",
         "s",
         anchor="middle",
     )
@@ -1290,7 +1290,7 @@ def shot_timing() -> None:
         s,
         impact - 16,
         y - 46,
-        "use the event closest to timestamp − shot delay",
+        "use the event closest to timestamp − shot lookback",
         "s b",
         anchor="end",
         color="var(--accent)",

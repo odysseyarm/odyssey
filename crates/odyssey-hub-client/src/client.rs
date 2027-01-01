@@ -729,14 +729,14 @@ impl DeviceClient {
         Ok(reply.into_inner().into())
     }
 
-    /// Sets the device's shot delay back to the default and returns it, in milliseconds.
+    /// Sets the device's shot lookback back to the default and returns it, in milliseconds.
     ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails or the value in the reply does not fit in a `u16`.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub async fn reset_shot_delay(&self) -> Result<u16, ClientError> {
+    pub async fn reset_shot_lookback(&self) -> Result<u16, ClientError> {
         let reply = self
             .rpc
             .clone()
@@ -744,17 +744,18 @@ impl DeviceClient {
             .await?
             .into_inner();
         Ok(u16::try_from(reply.delay_ms)
-            .map_err(|_conversion_error| invalid_reply("shot delay reply exceeds u16"))?)
+            .map_err(|_conversion_error| invalid_reply("shot lookback reply exceeds u16"))?)
     }
 
-    /// Returns the device's shot delay, in milliseconds.
+    /// Returns the device's shot lookback, in milliseconds: how far before a detected shot to look
+    /// for its aim.
     ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails or the value in the reply does not fit in a `u16`.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub async fn get_shot_delay(&self) -> Result<u16, ClientError> {
+    pub async fn get_shot_lookback(&self) -> Result<u16, ClientError> {
         let reply = self
             .rpc
             .clone()
@@ -762,37 +763,37 @@ impl DeviceClient {
             .await?
             .into_inner();
         Ok(u16::try_from(reply.delay_ms)
-            .map_err(|_conversion_error| invalid_reply("shot delay reply exceeds u16"))?)
+            .map_err(|_conversion_error| invalid_reply("shot lookback reply exceeds u16"))?)
     }
 
-    /// Sets the device's shot delay to `delay_ms` milliseconds.
+    /// Sets the device's shot lookback to `lookback_ms` milliseconds.
     ///
-    /// To keep it after a restart, call [`save_shot_delay`](Self::save_shot_delay).
+    /// To keep it after a restart, call [`save_shot_lookback`](Self::save_shot_lookback).
     ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub async fn set_shot_delay(&self, delay_ms: u16) -> Result<(), ClientError> {
+    pub async fn set_shot_lookback(&self, lookback_ms: u16) -> Result<(), ClientError> {
         self.rpc
             .clone()
             .set_shot_delay(proto::SetShotDelayRequest {
                 device: Some(self.device.clone()),
-                delay_ms: delay_ms.into(),
+                delay_ms: lookback_ms.into(),
             })
             .await?;
         Ok(())
     }
 
-    /// Streams the device's shot delay, once at the start and again after every change.
+    /// Streams the device's shot lookback, once at the start and again after every change.
     ///
     /// # Errors
     ///
     /// Returns an error if the subscription request fails. Stream items may contain RPC errors.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub async fn subscribe_shot_delay(
+    pub async fn subscribe_shot_lookback(
         &self,
     ) -> Result<impl futures::Stream<Item = Result<u16, RpcError>> + use<>, ClientError> {
         let stream = self
@@ -806,19 +807,19 @@ impl DeviceClient {
         Ok(stream.map(|item| {
             item.map_err(RpcError::from).and_then(|reply| {
                 u16::try_from(reply.delay_ms)
-                    .map_err(|_conversion_error| invalid_reply("shot delay reply exceeds u16"))
+                    .map_err(|_conversion_error| invalid_reply("shot lookback reply exceeds u16"))
             })
         }))
     }
 
-    /// Saves the device's current shot delay so that it survives restarts.
+    /// Saves the device's current shot lookback so that it survives restarts.
     ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub async fn save_shot_delay(&self) -> Result<(), ClientError> {
+    pub async fn save_shot_lookback(&self) -> Result<(), ClientError> {
         self.rpc
             .clone()
             .save_shot_delay(self.device.clone())

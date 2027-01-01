@@ -35,6 +35,7 @@ service Service {
   rpc SaveZero(Device) returns (ZeroReply) {}
   rpc Zero(ZeroRequest) returns (ZeroReply) {}
 
+  // The shot lookback. Released apps use these calls, so they keep its first name.
   rpc ResetShotDelay(Device) returns (ResetShotDelayReply) {}
   rpc GetShotDelay(Device) returns (GetShotDelayReply) {}
   rpc SetShotDelay(SetShotDelayRequest) returns (EmptyReply) {}

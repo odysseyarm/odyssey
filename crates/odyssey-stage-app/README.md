@@ -44,7 +44,7 @@ see the staged display, ripples included, and **The hub knows the staged
 display's shape** chooses whether the hub's tracker is told the shape or only its
 flat fit. Add `--no-discovery` to leave physical devices out of such a run.
 
-Simulated devices never write to your settings. Zero offsets and shot delays of
+Simulated devices never write to your settings. Zero offsets and shot lookbacks of
 a simulated tracker stay in memory unless the hub runs on `--temp-config`.
 
 ## Evaluate

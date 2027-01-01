@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::accessories::accessory_manager;
 use crate::bind_local_socket::bind_local_socket;
 use crate::device_tasks::{self, SavedSettings, device_tasks};
-use crate::hub_service::{AppUse, HubService, ShotDelays};
+use crate::hub_service::{AppUse, HubService, ShotLookbacks};
 use crate::message_forwarder::MessageForwarder;
 use crate::rpc::Rpc;
 use crate::startup_config::StartupConfig;
@@ -120,7 +120,7 @@ pub async fn run_server(
         device_list_change_sender: device_list_change_sender.clone(),
         screen_calibrations: config.screen_calibrations.clone(),
         screen_groups: config.screen_groups.clone(),
-        shot_delays: ShotDelays::new(config.device_shot_delays),
+        shot_lookbacks: ShotLookbacks::new(config.device_shot_lookbacks),
         accessories: config.accessories,
         accessory_connections: accessory_connections.clone(),
         accessory_radios: accessory_radios.clone(),

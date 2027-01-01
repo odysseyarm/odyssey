@@ -155,9 +155,9 @@ impl Service for Rpc {
         &self,
         request: Request<Device>,
     ) -> Result<Response<GetShotDelayReply>, Status> {
-        let delay = self.device(request.get_ref())?.shot_delay().await;
+        let lookback = self.device(request.get_ref())?.shot_lookback().await;
         Ok(Response::new(GetShotDelayReply {
-            delay_ms: delay.into(),
+            delay_ms: lookback.into(),
         }))
     }
 
@@ -166,8 +166,8 @@ impl Service for Rpc {
         request: Request<SubscribeShotDelayRequest>,
     ) -> Result<Response<Self::SubscribeShotDelayStream>, Status> {
         let device = self.named_device(request.into_inner().device)?;
-        let delays = updates(device.watch_shot_delay().await, |ms| ms);
-        Ok(reply_stream(delays, |ms| GetShotDelayReply {
+        let lookbacks = updates(device.watch_shot_lookback().await, |ms| ms);
+        Ok(reply_stream(lookbacks, |ms| GetShotDelayReply {
             delay_ms: ms.into(),
         }))
     }
@@ -179,7 +179,7 @@ impl Service for Rpc {
         let SetShotDelayRequest { device, delay_ms } = request.into_inner();
         let device = self.named_device(device)?;
         let ms = u16::try_from(delay_ms).map_err(|_too_long| RequestError::Invalid("delay_ms"))?;
-        device.set_shot_delay(ms);
+        device.set_shot_lookback(ms);
         Ok(ok_empty())
     }
 
@@ -187,9 +187,9 @@ impl Service for Rpc {
         &self,
         request: Request<Device>,
     ) -> Result<Response<ResetShotDelayReply>, Status> {
-        let delay = self.device(request.get_ref())?.reset_shot_delay();
+        let lookback = self.device(request.get_ref())?.reset_shot_lookback();
         Ok(Response::new(ResetShotDelayReply {
-            delay_ms: delay.into(),
+            delay_ms: lookback.into(),
         }))
     }
 
@@ -197,7 +197,7 @@ impl Service for Rpc {
         &self,
         request: Request<Device>,
     ) -> Result<Response<EmptyReply>, Status> {
-        self.device(request.get_ref())?.save_shot_delay().await?;
+        self.device(request.get_ref())?.save_shot_lookback().await?;
         Ok(ok_empty())
     }
 

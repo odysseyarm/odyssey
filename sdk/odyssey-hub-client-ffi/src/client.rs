@@ -1047,7 +1047,8 @@ pub unsafe extern "C" fn client_save_zero(
     }
 }
 
-/// Gets the shot delay of `device`, in milliseconds. `delay_ms` is 0 with an error.
+/// Gets the shot lookback of `device`, in milliseconds: how far before a detected shot to look for
+/// its aim. `lookback_ms` is 0 with an error.
 ///
 /// # Safety
 ///
@@ -1059,12 +1060,12 @@ pub unsafe extern "C" fn client_save_zero(
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn client_get_shot_delay(
+pub unsafe extern "C" fn client_get_shot_lookback(
     handle: *const Handle,
     client: *const Client,
     userdata: UserObj,
     device: Device,
-    callback: extern "C" fn(userdata: *mut c_void, error: *const Error, delay_ms: u16),
+    callback: extern "C" fn(userdata: *mut c_void, error: *const Error, lookback_ms: u16),
 ) {
     // SAFETY: This function has the same requirements.
     unsafe {
@@ -1072,16 +1073,16 @@ pub unsafe extern "C" fn client_get_shot_delay(
             handle,
             client,
             userdata,
-            async move |client| client.device(device.into()).get_shot_delay().await,
+            async move |client| client.device(device.into()).get_shot_lookback().await,
             pass_number(callback),
         );
     }
 }
 
-/// Passes the shot delay of `device`, in milliseconds, to `callback`, once at the start and again
-/// after every change.
+/// Passes the shot lookback of `device`, in milliseconds, to `callback`, once at the start and
+/// again after every change.
 ///
-/// `delay_ms` is 0 with an error.
+/// `lookback_ms` is 0 with an error.
 ///
 /// # Safety
 ///
@@ -1093,12 +1094,12 @@ pub unsafe extern "C" fn client_get_shot_delay(
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn client_subscribe_shot_delay(
+pub unsafe extern "C" fn client_subscribe_shot_lookback(
     handle: *const Handle,
     client: *const Client,
     userdata: UserObj,
     device: Device,
-    callback: extern "C" fn(userdata: *mut c_void, error: *const Error, delay_ms: u16),
+    callback: extern "C" fn(userdata: *mut c_void, error: *const Error, lookback_ms: u16),
 ) -> *mut Subscription {
     // SAFETY: This function has the same requirements.
     unsafe {
@@ -1106,15 +1107,15 @@ pub unsafe extern "C" fn client_subscribe_shot_delay(
             handle,
             client,
             userdata,
-            async move |client| client.device(device.into()).subscribe_shot_delay().await,
+            async move |client| client.device(device.into()).subscribe_shot_lookback().await,
             pass_number(callback),
         )
     }
 }
 
-/// Sets the shot delay of `device` to `delay_ms` milliseconds.
+/// Sets the shot lookback of `device` to `lookback_ms` milliseconds.
 ///
-/// To keep it after a restart of Odyssey Desktop, call `client_save_shot_delay`.
+/// To keep it after a restart of Odyssey Desktop, call `client_save_shot_lookback`.
 ///
 /// # Safety
 ///
@@ -1126,12 +1127,12 @@ pub unsafe extern "C" fn client_subscribe_shot_delay(
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn client_set_shot_delay(
+pub unsafe extern "C" fn client_set_shot_lookback(
     handle: *const Handle,
     client: *const Client,
     userdata: UserObj,
     device: Device,
-    delay_ms: u16,
+    lookback_ms: u16,
     callback: extern "C" fn(userdata: *mut c_void, error: *const Error),
 ) {
     // SAFETY: This function has the same requirements.
@@ -1140,15 +1141,21 @@ pub unsafe extern "C" fn client_set_shot_delay(
             handle,
             client,
             userdata,
-            async move |client| client.device(device.into()).set_shot_delay(delay_ms).await,
+            async move |client| {
+                client
+                    .device(device.into())
+                    .set_shot_lookback(lookback_ms)
+                    .await
+            },
             pass_done(callback),
         );
     }
 }
 
-/// Sets the shot delay of `device` back to the default and passes it to `callback`, in milliseconds.
+/// Sets the shot lookback of `device` back to the default and passes it to `callback`, in
+/// milliseconds.
 ///
-/// `delay_ms` is 0 with an error.
+/// `lookback_ms` is 0 with an error.
 ///
 /// # Safety
 ///
@@ -1160,12 +1167,12 @@ pub unsafe extern "C" fn client_set_shot_delay(
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn client_reset_shot_delay(
+pub unsafe extern "C" fn client_reset_shot_lookback(
     handle: *const Handle,
     client: *const Client,
     userdata: UserObj,
     device: Device,
-    callback: extern "C" fn(userdata: *mut c_void, error: *const Error, delay_ms: u16),
+    callback: extern "C" fn(userdata: *mut c_void, error: *const Error, lookback_ms: u16),
 ) {
     // SAFETY: This function has the same requirements.
     unsafe {
@@ -1173,13 +1180,13 @@ pub unsafe extern "C" fn client_reset_shot_delay(
             handle,
             client,
             userdata,
-            async move |client| client.device(device.into()).reset_shot_delay().await,
+            async move |client| client.device(device.into()).reset_shot_lookback().await,
             pass_number(callback),
         );
     }
 }
 
-/// Saves the shot delay of `device` so that it survives restarts of Odyssey Desktop.
+/// Saves the shot lookback of `device` so that it survives restarts of Odyssey Desktop.
 ///
 /// # Safety
 ///
@@ -1191,7 +1198,7 @@ pub unsafe extern "C" fn client_reset_shot_delay(
 ///
 /// Since: Unreleased.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn client_save_shot_delay(
+pub unsafe extern "C" fn client_save_shot_lookback(
     handle: *const Handle,
     client: *const Client,
     userdata: UserObj,
@@ -1204,7 +1211,7 @@ pub unsafe extern "C" fn client_save_shot_delay(
             handle,
             client,
             userdata,
-            async move |client| client.device(device.into()).save_shot_delay().await,
+            async move |client| client.device(device.into()).save_shot_lookback().await,
             pass_done(callback),
         );
     }

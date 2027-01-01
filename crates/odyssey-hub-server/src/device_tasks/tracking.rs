@@ -74,7 +74,8 @@ const MAX_MOTION_US: u32 = 15_000;
 /// Without motion for this long, the attitude is too uncertain to coast on.
 pub(super) const MAX_COAST_US: u32 = 100_000;
 
-/// How long ago the pose of a zero can be: the longest shot delay, and the way to an app and back.
+/// How long ago the pose of a zero can be: the longest shot lookback, and the way to an app and
+/// back.
 const MAX_ZERO_AGE_US: u32 = 1_500_000;
 
 const STANDARD_GRAVITY: f32 = 9.806_65;

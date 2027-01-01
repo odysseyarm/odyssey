@@ -18,8 +18,8 @@ use crate::tracking_history::TrackingHistory;
 
 /// An impact timestamp that means the shot came from an accessory, which has no device clock.
 const ACCESSORY_TIMESTAMP: u32 = u32::MAX;
-/// More than the longest shot delay, 1023 ms. A tracker makes an event for each motion message, up
-/// to 1000 a second, and for each camera frame, 180 a second.
+/// More than the longest shot lookback, 1023 ms. A tracker makes an event for each motion message,
+/// up to 1000 a second, and for each camera frame, 180 a second.
 const HISTORY: usize = 2048;
 /// An aim from longer ago or farther from a shot says nothing about it. Without an aim the hub
 /// sends nothing, so the last one can be from any time.
@@ -473,19 +473,19 @@ struct Source {
     history: TrackingHistory,
     /// When the latest aim of the history came.
     aimed: Instant,
-    delay_ms: Arc<AtomicU16>,
-    /// Dropping it ends the shot delay subscription.
-    _delay: JoinSet<()>,
+    lookback_ms: Arc<AtomicU16>,
+    /// Dropping it ends the shot lookback subscription.
+    _lookback: JoinSet<()>,
 }
 
 impl Source {
     fn new(client: &Client, device: &Device) -> Self {
-        let delay_ms = Arc::<AtomicU16>::default();
+        let lookback_ms = Arc::<AtomicU16>::default();
         Self {
             history: TrackingHistory::new(HISTORY),
             aimed: Instant::now(),
-            _delay: follow_delay(client, device, Arc::clone(&delay_ms)),
-            delay_ms,
+            _lookback: follow_lookback(client, device, Arc::clone(&lookback_ms)),
+            lookback_ms,
         }
     }
 
@@ -504,26 +504,26 @@ impl Source {
             return None;
         }
         let latest = self.history.latest().map(|event| event.timestamp);
-        let at = shot_timestamp(latest, impact, self.delay_ms.load(Ordering::Relaxed));
+        let at = shot_timestamp(latest, impact, self.lookback_ms.load(Ordering::Relaxed));
         let aimed = self.history.get_closest(at);
         aimed.filter(|aimed| is_near(aimed.timestamp, at))
     }
 }
 
-fn follow_delay(client: &Client, device: &Device, delay_ms: Arc<AtomicU16>) -> JoinSet<()> {
+fn follow_lookback(client: &Client, device: &Device, lookback_ms: Arc<AtomicU16>) -> JoinSet<()> {
     let (client, uuid) = (client.device(device.clone()), device.uuid);
     let mut task = JoinSet::new();
     task.spawn(async move {
-        // The first item is the delay as it is now.
-        let mut changes = match client.subscribe_shot_delay().await {
+        // The first item is the lookback as it is now.
+        let mut changes = match client.subscribe_shot_lookback().await {
             Ok(changes) => pin!(changes),
             Err(error) => {
-                tracing::warn!("could not follow the shot delay of {uuid:02x?}: {error}");
+                tracing::warn!("could not follow the shot lookback of {uuid:02x?}: {error}");
                 return;
             }
         };
-        while let Some(Ok(delay)) = changes.next().await {
-            delay_ms.store(delay, Ordering::Relaxed);
+        while let Some(Ok(lookback)) = changes.next().await {
+            lookback_ms.store(lookback, Ordering::Relaxed);
         }
     });
     task
@@ -535,13 +535,13 @@ fn has_aim(tracking: &TrackingEvent) -> bool {
 }
 
 /// Device time at which the trigger broke. The device clock wraps about every 71 minutes.
-fn shot_timestamp(latest: Option<u32>, impact: u32, delay_ms: u16) -> u32 {
+fn shot_timestamp(latest: Option<u32>, impact: u32, lookback_ms: u16) -> u32 {
     let impact = if impact == ACCESSORY_TIMESTAMP {
         latest.unwrap_or(impact)
     } else {
         impact
     };
-    impact.wrapping_sub(u32::from(delay_ms) * 1000)
+    impact.wrapping_sub(u32::from(lookback_ms) * 1000)
 }
 
 /// Whether an aim and a shot belong together. Both are times of the device clock.

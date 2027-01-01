@@ -10,44 +10,46 @@ ACCESSORY_TIMESTAMP = 0xFFFFFFFF
 
 
 def lookup_timestamp(
-    hist: ohc.TrackingHistory, impact_ts: int, shot_delay_ms: int
+    hist: ohc.TrackingHistory, impact_ts: int, shot_lookback_ms: int
 ) -> int:
     """Return the device timestamp to look up in the tracking history.
 
-    For real device impacts, subtract shot delay (in µs) from the impact
+    For real device impacts, subtract shot lookback (in µs) from the impact
     timestamp. For accessory impacts (sentinel u32::MAX), anchor to the
-    latest tracked event and subtract shot delay from there, giving ~0–10ms
+    latest tracked event and subtract shot lookback from there, giving ~0–10ms
     staleness at 100 Hz.
     """
-    shot_delay_us = shot_delay_ms * 1000
+    shot_lookback_us = shot_lookback_ms * 1000
     if impact_ts == ACCESSORY_TIMESTAMP:
         latest = hist.latest()
         base_ts = latest.timestamp if latest is not None else ACCESSORY_TIMESTAMP
     else:
         base_ts = impact_ts
-    return (base_ts - shot_delay_us) & 0xFFFFFFFF
+    return (base_ts - shot_lookback_us) & 0xFFFFFFFF
 
 
-async def follow_shot_delay(
-    client: ohc.Client, device: ohc.Device, shot_delays: dict[bytes, int]
+async def follow_shot_lookback(
+    client: ohc.Client, device: ohc.Device, shot_lookbacks: dict[bytes, int]
 ) -> None:
-    """Keep one device's shot delay current. The first value arrives right away."""
+    """Keep one device's shot lookback current. The first value arrives right away."""
     device_id = device.uuid.hex()
     try:
-        stream = await client.subscribe_shot_delay(device)
+        stream = await client.subscribe_shot_lookback(device)
         while True:
-            shot_delays[device.uuid] = await stream.next()
-            print(f"Shot Delay: device_id={device_id}, ms={shot_delays[device.uuid]}")
+            shot_lookbacks[device.uuid] = await stream.next()
+            print(
+                f"Shot lookback: device_id={device_id}, ms={shot_lookbacks[device.uuid]}"
+            )
     except ohc.ClientError as e:
-        print(f"Shot delay updates ended: device_id={device_id}: {e}")
+        print(f"Shot lookback updates ended: device_id={device_id}: {e}")
 
 
 async def follow_devices(
     client: ohc.Client,
-    shot_delays: dict[bytes, int],
+    shot_lookbacks: dict[bytes, int],
     histories: dict[bytes, ohc.TrackingHistory],
 ) -> None:
-    """Follow the shot delay of every device while it is connected."""
+    """Follow the shot lookback of every device while it is connected."""
     followers: dict[bytes, asyncio.Task[None]] = {}
     try:
         stream = await client.subscribe_device_list()
@@ -56,12 +58,12 @@ async def follow_devices(
             for uuid in followers.keys() - devices.keys():
                 print(f"Disconnected: device_id={uuid.hex()}")
                 followers.pop(uuid).cancel()
-                shot_delays.pop(uuid, None)
+                shot_lookbacks.pop(uuid, None)
                 histories.pop(uuid, None)
             for uuid in devices.keys() - followers.keys():
                 print(f"Connected: device_id={uuid.hex()}")
                 followers[uuid] = asyncio.create_task(
-                    follow_shot_delay(client, devices[uuid], shot_delays)
+                    follow_shot_lookback(client, devices[uuid], shot_lookbacks)
                 )
     except ohc.ClientError as e:
         print(f"Device list ended: {e}")
@@ -72,7 +74,7 @@ async def follow_devices(
 
 async def print_events(
     client: ohc.Client,
-    shot_delays: dict[bytes, int],
+    shot_lookbacks: dict[bytes, int],
     histories: dict[bytes, ohc.TrackingHistory],
 ) -> None:
     """Print tracking events and shots until the stream ends."""
@@ -108,7 +110,7 @@ async def print_events(
                 history = histories[uuid]
                 shot = history.get_closest(
                     lookup_timestamp(
-                        history, impact.timestamp, shot_delays.get(uuid, 0)
+                        history, impact.timestamp, shot_lookbacks.get(uuid, 0)
                     )
                 )
             if shot is None:
@@ -125,11 +127,11 @@ async def run(client: ohc.Client) -> None:
     """Connect and print events until the connection ends."""
     await client.connect()
     print("Connected to Odyssey Hub")
-    shot_delays: dict[bytes, int] = {}
+    shot_lookbacks: dict[bytes, int] = {}
     histories: dict[bytes, ohc.TrackingHistory] = {}
-    devices = asyncio.create_task(follow_devices(client, shot_delays, histories))
+    devices = asyncio.create_task(follow_devices(client, shot_lookbacks, histories))
     try:
-        await print_events(client, shot_delays, histories)
+        await print_events(client, shot_lookbacks, histories)
     finally:
         devices.cancel()
         with contextlib.suppress(asyncio.CancelledError):

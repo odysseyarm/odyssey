@@ -36,7 +36,7 @@ The menu has one page for each thing people come to do:
 
 Closing the main window quits Odyssey, and with it the hub that games use. `Shell::can_quit` asks first when somebody would lose something: a calibration or a zero that isn't saved, a tracker that a game is using, or a firmware update that would stop halfway. It says which. There is no tray icon, because people didn't notice that Odyssey still ran.
 
-Calibration and Zero tracker open from Home and aren't in the menu. Zero tracker keeps zeroing, saving, undoing and removing together. The sight offset and shot delay are set once for a mount, so they come last. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
+Calibration and Zero tracker open from Home and aren't in the menu. Zero tracker keeps zeroing, saving, undoing and removing together. The sight offset and shot lookback are set once for a mount, so they come last. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
 
 ## Calibrating with a phone
 
@@ -81,7 +81,7 @@ To try the page without Desktop, run `cargo run --release -p odyssey-phone-captu
 
 Selecting a tile or a line opens that tracker's page. Ticking lines shows buttons under the list that move all of them to a screen or change their exposure. Those changes apply right away and leave a message with **Undo**, which puts each tracker back to what it had. A tracker that already has the chosen screen or exposure is left alone, unless its exposure failed to apply. `views/devices/entry.rs` decides what a line says and the order, and `views/devices/changes.rs` makes the changes.
 
-A tracker's page starts with what people change: its screen, its exposure, and its sight offset and shot delay. The last two only show there, and **Change** opens Zero tracker to set them, because a new sight offset needs a new zero. The camera preview has a row of its own. Everything else is in **Details**, which is closed each time the page opens: camera and shot detection, and what it is paired with. There is no separate simple mode, so nothing is hidden without a place to find it. Put a new setting in **Details** unless most people need it, and if it can make one tracker act differently from the others, also show that on its line. `views/devices/device_row.rs` puts the settings in order.
+A tracker's page starts with what people change: its screen, its exposure, and its sight offset and shot lookback. The last two only show there, and **Change** opens Zero tracker to set them, because a new sight offset needs a new zero. The camera preview has a row of its own. Everything else is in **Details**, which is closed each time the page opens: camera and shot detection, and what it is paired with. There is no separate simple mode, so nothing is hidden without a place to find it. Put a new setting in **Details** unless most people need it, and if it can make one tracker act differently from the others, also show that on its line. `views/devices/device_row.rs` puts the settings in order.
 
 The tile of a dongle or of the computer's Bluetooth says what it carries, plus anything to act on. Its page has its trackers, firmware version, pairing buttons and limits. A dongle can't be named. It is called after its tracker, so that nobody has to keep two names in step (`dongle_name` in `views/device_label.rs`). The end of its serial number is added only when two dongles would be called the same, and the whole number is on its page.
 

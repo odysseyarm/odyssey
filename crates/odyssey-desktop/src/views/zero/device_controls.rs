@@ -1,5 +1,5 @@
 //! The zero window's controls for one tracker: save, undo and remove the zero, then its mount: the
-//! sight offset and the shot delay.
+//! sight offset and the shot lookback.
 //!
 //! People watch this panel while they aim, so nothing in it moves by itself: every button is always
 //! there, and messages have their own space.
@@ -31,13 +31,13 @@ pub(super) struct DeviceControls {
     pub(super) state: DeviceState,
     pub(super) ready: bool,
     pub(super) connected: bool,
-    pub(super) shot_delay_input: Entity<InputState>,
+    pub(super) shot_lookback_input: Entity<InputState>,
     pub(super) shown_revision: u64,
-    /// The shot delay is being read or written. `state` knows about changes of the zero.
+    /// The shot lookback is being read or written. `state` knows about changes of the zero.
     pub(super) settings_pending: bool,
-    pub(super) delay_loaded: bool,
-    pub(super) delay_error: Option<String>,
-    pub(super) delay_notice: Option<&'static str>,
+    pub(super) lookback_loaded: bool,
+    pub(super) lookback_error: Option<String>,
+    pub(super) lookback_notice: Option<&'static str>,
     pub(super) disconnected: CancellationToken,
     /// The hub's sight origin, or `None` while it is assumed. Meaningless until `sight_loaded`.
     sight_offset: Option<[f32; 2]>,
@@ -60,20 +60,21 @@ impl DeviceControls {
     ) -> Self {
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         let state = DeviceState::new(workspace.read(cx).alignment(device.uuid));
-        let (shot_delay_input, input_events) = Self::bind_input(state.shot_delay_ms(), window, cx);
+        let (shot_lookback_input, input_events) =
+            Self::bind_input(state.shot_lookback_ms(), window, cx);
         let mut controls = Self {
             device,
             hub,
             workspace,
-            shown_revision: state.shot_delay_revision(),
+            shown_revision: state.shot_lookback_revision(),
             state,
             ready: false,
             connected: true,
-            shot_delay_input,
+            shot_lookback_input,
             settings_pending: false,
-            delay_loaded: false,
-            delay_error: None,
-            delay_notice: None,
+            lookback_loaded: false,
+            lookback_error: None,
+            lookback_notice: None,
             disconnected: CancellationToken::new(),
             sight_offset: None,
             sight_loaded: false,
@@ -81,40 +82,40 @@ impl DeviceControls {
             sight_drawing: cx.new(|_| SightOffset::new()),
             input_events,
         };
-        controls.load_shot_delay(cx);
+        controls.load_shot_lookback(cx);
         controls.load_sight_offset(cx);
         controls
     }
 
     fn bind_input(
-        delay_ms: u16,
+        lookback_ms: u16,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<InputState>, Subscription) {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .default_value(delay_ms.to_string())
+                .default_value(lookback_ms.to_string())
                 .validate(|typed, _| typed.chars().all(|c| c.is_ascii_digit()))
         });
         let events = cx.subscribe_in(&input, window, |controls, _, event, window, cx| {
             if matches!(event, InputEvent::Change) {
-                controls.shot_delay_typed(window, cx);
+                controls.shot_lookback_typed(window, cx);
             }
         });
         (input, events)
     }
 
     pub(super) fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (input, events) = Self::bind_input(self.state.shot_delay_ms(), window, cx);
-        self.shot_delay_input = input;
+        let (input, events) = Self::bind_input(self.state.shot_lookback_ms(), window, cx);
+        self.shot_lookback_input = input;
         self.input_events = events;
         self.sight_inputs = None;
-        self.shown_revision = self.state.shot_delay_revision();
+        self.shown_revision = self.state.shot_lookback_revision();
         self.ready = false;
         // A shot never changes a zero by surprise when the window opens again.
         self.state.zeroing_shots = ZeroingShots::None;
         if self.connected {
-            self.load_shot_delay(cx);
+            self.load_shot_lookback(cx);
             self.load_sight_offset(cx);
         }
     }
@@ -129,12 +130,12 @@ impl DeviceControls {
             self.ready = false;
             if connected {
                 self.disconnected = CancellationToken::new();
-                self.load_shot_delay(cx);
+                self.load_shot_lookback(cx);
                 self.load_sight_offset(cx);
             } else {
                 self.disconnected.cancel();
-                self.delay_loaded = false;
-                self.delay_error = None;
+                self.lookback_loaded = false;
+                self.lookback_error = None;
             }
             cx.notify();
         }
@@ -174,7 +175,7 @@ impl DeviceControls {
 
     /// Whether one of the fields here takes the keys.
     pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
-        std::iter::once(&self.shot_delay_input)
+        std::iter::once(&self.shot_lookback_input)
             .chain(self.sight_inputs.iter().flatten())
             .any(|input| input.focus_handle(cx).contains_focused(window, cx))
     }
@@ -292,7 +293,7 @@ impl DeviceControls {
 impl Render for DeviceControls {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &PALETTE;
-        self.show_shot_delay(window, cx);
+        self.show_shot_lookback(window, cx);
         let locked = self.locked();
         let unsaved = self.state.unsaved;
         let action = |id, label, kind, operation, enabled: bool| {
@@ -468,33 +469,33 @@ impl DeviceControls {
                 );
             }
         }
-        body = body.child(self.shot_delay_row(p, cx)).child(
+        body = body.child(self.shot_lookback_row(p, cx)).child(
             div()
                 .text_sm()
                 .text_color(p.fg_muted)
                 .child("Odyssey reads your aim this many milliseconds before each shot."),
         );
-        if let Some(notice) = self.delay_notice {
+        if let Some(notice) = self.lookback_notice {
             body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
         }
-        if self.connected && !self.delay_loaded && !self.settings_pending {
+        if self.connected && !self.lookback_loaded && !self.settings_pending {
             let error = self
-                .delay_error
+                .lookback_error
                 .clone()
-                .unwrap_or_else(|| "Couldn't read the shot delay.".to_owned());
+                .unwrap_or_else(|| "Couldn't read the shot lookback.".to_owned());
             body = body.child(alert(
                 AlertKind::Danger,
                 p,
                 div().flex().flex_col().gap_2().child(error).child(
                     button(
-                        "zero-reload-delay",
-                        "Reload shot delay",
+                        "zero-reload-lookback",
+                        "Reload shot lookback",
                         ButtonKind::Secondary,
                         p,
                     )
                     .small()
                     .disabled(self.busy())
-                    .on_click(cx.listener(|controls, _, _, cx| controls.load_shot_delay(cx))),
+                    .on_click(cx.listener(|controls, _, _, cx| controls.load_shot_lookback(cx))),
                 ),
             ));
         }

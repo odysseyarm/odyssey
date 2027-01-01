@@ -20,7 +20,7 @@ pub(super) enum Readiness {
         others: bool,
     },
     GettingReady,
-    DelayUnknown,
+    LookbackUnknown,
     OtherScreen,
     NoMarkers,
     Ready,
@@ -38,7 +38,7 @@ impl Readiness {
         Self::NotCalibrated { others: false },
         Self::NotCalibrated { others: true },
         Self::GettingReady,
-        Self::DelayUnknown,
+        Self::LookbackUnknown,
         Self::OtherScreen,
         Self::NoMarkers,
         Self::Ready,
@@ -72,9 +72,9 @@ impl Readiness {
                 "Go back to Home, then calibrate it or choose the display you calibrated.",
             ),
             Self::GettingReady => ("Getting ready…", ""),
-            Self::DelayUnknown => (
-                "Couldn't read the shot delay",
-                "Select Reload shot delay at the end of this panel.",
+            Self::LookbackUnknown => (
+                "Couldn't read the shot lookback",
+                "Select Reload shot lookback at the end of this panel.",
             ),
             // A wrong zero can be why the tracker doesn't find the screen.
             Self::OtherScreen => (
@@ -130,8 +130,8 @@ impl ZeroView {
         if controls.settings_pending {
             return Readiness::GettingReady;
         }
-        if !controls.delay_loaded {
-            return Readiness::DelayUnknown;
+        if !controls.lookback_loaded {
+            return Readiness::LookbackUnknown;
         }
         self.sight(uuid, screen, cx)
     }
@@ -214,14 +214,14 @@ mod tests {
                         .calibrations
                         .insert(zero.monitor, ScreenId::new(3));
                 });
-                check(zero, Readiness::DelayUnknown, cx);
+                check(zero, Readiness::LookbackUnknown, cx);
 
                 let controls = zero.controls[&uuid].clone();
                 controls.update(cx, |controls, _| controls.settings_pending = true);
                 check(zero, Readiness::GettingReady, cx);
                 controls.update(cx, |controls, _| {
                     controls.settings_pending = false;
-                    controls.delay_loaded = true;
+                    controls.lookback_loaded = true;
                 });
                 check(zero, Readiness::NoMarkers, cx);
 

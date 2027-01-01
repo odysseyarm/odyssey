@@ -230,11 +230,11 @@ pub struct DeviceListStream {
     closed: CancellationToken,
 }
 
-/// A stream of shot delays, in milliseconds, from `subscribe_shot_delay`.
+/// A stream of shot lookbacks, in milliseconds, from `subscribe_shot_lookback`.
 ///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Object)]
-pub struct ShotDelayStream {
+pub struct ShotLookbackStream {
     pub inner: SharedStream<u16>,
     closed: CancellationToken,
 }
@@ -275,9 +275,9 @@ impl std::fmt::Debug for DeviceListStream {
     }
 }
 
-impl std::fmt::Debug for ShotDelayStream {
+impl std::fmt::Debug for ShotLookbackStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShotDelayStream").finish_non_exhaustive()
+        f.debug_struct("ShotLookbackStream").finish_non_exhaustive()
     }
 }
 
@@ -353,8 +353,8 @@ impl ScreenListStream {
 }
 
 #[uniffi::export(async_runtime = "tokio")]
-impl ShotDelayStream {
-    /// Returns the next shot delay, in milliseconds, waiting until one arrives.
+impl ShotLookbackStream {
+    /// Returns the next shot lookback, in milliseconds, waiting until one arrives.
     ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     ///
@@ -365,7 +365,7 @@ impl ShotDelayStream {
     pub async fn next(&self) -> Result<u16, ClientError> {
         match next_until_closed(&self.closed, &self.inner).await {
             Some(msg) => match msg {
-                Ok(delay) => Ok(delay),
+                Ok(lookback) => Ok(lookback),
                 Err(error) => Err(error.into()),
             },
             _ => Err(ClientError::StreamEnd),
@@ -569,7 +569,7 @@ impl Client {
         }
     }
 
-    /// Subscribes to the shot delay of `device`, which arrives once at the start and again after
+    /// Subscribes to the shot lookback of `device`, which arrives once at the start and again after
     /// every change.
     ///
     /// # Errors
@@ -579,13 +579,13 @@ impl Client {
     ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
-    pub async fn subscribe_shot_delay(
+    pub async fn subscribe_shot_lookback(
         &self,
         device: Device,
-    ) -> Result<ShotDelayStream, ClientError> {
+    ) -> Result<ShotLookbackStream, ClientError> {
         let device = self.device(device).await?;
-        match self.until_closed(device.subscribe_shot_delay()).await {
-            Ok(stream) => Ok(ShotDelayStream {
+        match self.until_closed(device.subscribe_shot_lookback()).await {
+            Ok(stream) => Ok(ShotLookbackStream {
                 inner: Arc::new(Mutex::new(Box::pin(stream))),
                 closed: self.closed.clone(),
             }),
@@ -687,7 +687,7 @@ impl Client {
             .map(Into::into)
     }
 
-    /// Sets the shot delay of `device` back to the default and returns it, in milliseconds.
+    /// Sets the shot lookback of `device` back to the default and returns it, in milliseconds.
     ///
     /// # Errors
     ///
@@ -696,12 +696,13 @@ impl Client {
     ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
-    pub async fn reset_shot_delay(&self, device: Device) -> Result<u16, ClientError> {
-        self.until_closed(self.device(device).await?.reset_shot_delay())
+    pub async fn reset_shot_lookback(&self, device: Device) -> Result<u16, ClientError> {
+        self.until_closed(self.device(device).await?.reset_shot_lookback())
             .await
     }
 
-    /// Returns the shot delay of `device`, in milliseconds.
+    /// Returns the shot lookback of `device`, in milliseconds: how far before a detected shot to
+    /// look for its aim.
     ///
     /// # Errors
     ///
@@ -710,14 +711,14 @@ impl Client {
     ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
-    pub async fn get_shot_delay(&self, device: Device) -> Result<u16, ClientError> {
-        self.until_closed(self.device(device).await?.get_shot_delay())
+    pub async fn get_shot_lookback(&self, device: Device) -> Result<u16, ClientError> {
+        self.until_closed(self.device(device).await?.get_shot_lookback())
             .await
     }
 
-    /// Sets the shot delay of `device` to `delay_ms` milliseconds.
+    /// Sets the shot lookback of `device` to `lookback_ms` milliseconds.
     ///
-    /// To keep it after a restart, call `save_shot_delay`.
+    /// To keep it after a restart, call `save_shot_lookback`.
     ///
     /// # Errors
     ///
@@ -726,12 +727,16 @@ impl Client {
     ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
-    pub async fn set_shot_delay(&self, device: Device, delay_ms: u16) -> Result<(), ClientError> {
-        self.until_closed(self.device(device).await?.set_shot_delay(delay_ms))
+    pub async fn set_shot_lookback(
+        &self,
+        device: Device,
+        lookback_ms: u16,
+    ) -> Result<(), ClientError> {
+        self.until_closed(self.device(device).await?.set_shot_lookback(lookback_ms))
             .await
     }
 
-    /// Saves the current shot delay of `device` so that it survives restarts.
+    /// Saves the current shot lookback of `device` so that it survives restarts.
     ///
     /// # Errors
     ///
@@ -740,8 +745,8 @@ impl Client {
     ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
-    pub async fn save_shot_delay(&self, device: Device) -> Result<(), ClientError> {
-        self.until_closed(self.device(device).await?.save_shot_delay())
+    pub async fn save_shot_lookback(&self, device: Device) -> Result<(), ClientError> {
+        self.until_closed(self.device(device).await?.save_shot_lookback())
             .await
     }
 

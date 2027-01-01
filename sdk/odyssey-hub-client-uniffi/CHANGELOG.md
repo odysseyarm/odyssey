@@ -5,6 +5,10 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+### Changed
+
+- **Breaking:** The shot delay is now called the shot lookback, as in Odyssey Desktop. In the names of calls, replace `shot_delay` with `shot_lookback`, or `ShotDelay` with `ShotLookback` in C#. For example, `get_shot_delay` is now `get_shot_lookback`. `ShotDelayStream` is now `ShotLookbackStream`. They work with older versions of Odyssey Desktop too.
+
 ## 0.5.0 - 2026-12-29
 
 ### Added

@@ -331,7 +331,7 @@ impl ConnectedDeviceRow {
         self.device.gate == DeviceGate::None
     }
 
-    /// A row for each setting. The two buttons change the sight offset and the shot delay.
+    /// A row for each setting. The two buttons change the sight offset and the shot lookback.
     pub(super) fn settings(
         &self,
         changes: [Button; 2],

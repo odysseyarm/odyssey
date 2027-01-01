@@ -112,7 +112,7 @@ class Hub:
     async def subscribe_device_list(self) -> Stream:
         return Stream([[device()]], ends=False)
 
-    async def subscribe_shot_delay(self, _device: ohc.Device) -> Stream:
+    async def subscribe_shot_lookback(self, _device: ohc.Device) -> Stream:
         return Stream([10], ends=False)
 
 
@@ -202,7 +202,7 @@ class Samples(unittest.TestCase):
             session.aim(b"short")
 
     def test_sample_scores_a_shot_where_the_trigger_broke(self) -> None:
-        # The shot delay is 10 ms, so the impact at 60 ms belongs to the event at 50 ms. The
+        # The shot lookback is 10 ms, so the impact at 60 ms belongs to the event at 50 ms. The
         # event without a timestamp must not be the one found for the impact at 10 ms.
         events = [
             tracking(20_000, 0.1),

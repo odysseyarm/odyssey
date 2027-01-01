@@ -17,8 +17,8 @@ use super::ZeroView;
 use crate::hub::Hub;
 use crate::runtime;
 
-/// Events kept per device: more than the longest shot delay, 1023 ms. A tracker makes one for each
-/// motion message, up to 1000 a second, and for each camera frame, 180 a second.
+/// Events kept per device: more than the longest shot lookback, 1023 ms. A tracker makes one for
+/// each motion message, up to 1000 a second, and for each camera frame, 180 a second.
 const TRACKING_HISTORY_CAP: usize = 2048;
 
 /// Milliseconds to the microseconds of the device's timestamps.
@@ -118,27 +118,26 @@ pub(super) fn follow_tracking(
     })
 }
 
-/// The buffered sample closest to the moment of the shot.
+/// The sample to zero with: the newest one, or for a shot the one from when the trigger broke.
 ///
-/// `impact_timestamp` is the shot's own device timestamp. Without one (a zero
-/// by key press), or with the `u32::MAX` sentinel that accessories report, the
-/// shot is taken to be `shot_delay_ms` before the newest sample, which is at
-/// most one sample interval stale.
+/// `impact_timestamp` is the shot's own device timestamp, and the trigger broke `shot_lookback_ms`
+/// before it. Accessories report `u32::MAX`, so their shot is taken to be at the newest sample,
+/// which is at most one sample interval stale.
 pub(super) fn closest_sample(
     history: &HistoryByDevice,
     uuid: [u8; 6],
-    shot_delay_ms: u16,
+    shot_lookback_ms: u16,
     impact_timestamp: Option<u32>,
 ) -> Option<TrackingEvent> {
-    let device_history = history.get(&uuid)?;
-    let shot_delay_us = u32::from(shot_delay_ms) * MICROS_PER_MILLI;
-    let lookup_timestamp = match impact_timestamp {
-        Some(timestamp) if timestamp != u32::MAX => timestamp.wrapping_sub(shot_delay_us),
-        _ => device_history.latest().map_or(u32::MAX, |latest| {
-            latest.timestamp.wrapping_sub(shot_delay_us)
-        }),
+    let history = history.get(&uuid)?;
+    let latest = history.latest()?;
+    let shot = match impact_timestamp {
+        None => return Some(latest),
+        Some(u32::MAX) => latest.timestamp,
+        Some(timestamp) => timestamp,
     };
-    device_history.get_closest(lookup_timestamp)
+    let lookback_us = u32::from(shot_lookback_ms) * MICROS_PER_MILLI;
+    history.get_closest(shot.wrapping_sub(lookback_us))
 }
 
 #[cfg(test)]
@@ -169,11 +168,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_key_press_looks_back_from_the_newest_sample() {
+    fn without_a_shot_the_newest_sample_counts() {
         let history = history_of(&[1_000_000, 1_010_000, 1_020_000, 1_030_000]);
-        // 20 ms before the newest sample lands on the second one.
         let sample = closest_sample(&history, [1; 6], 20, None).expect("a sample");
-        assert_eq!(sample.timestamp, 1_010_000);
+        assert_eq!(sample.timestamp, 1_030_000);
     }
 
     #[test]
@@ -184,10 +182,16 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_accessory_sentinel_falls_back_to_the_newest_sample() {
-        let history = history_of(&[1_000_000, 1_030_000]);
-        let sample = closest_sample(&history, [1; 6], 0, Some(u32::MAX)).expect("a sample");
-        assert_eq!(sample.timestamp, 1_030_000);
+    fn an_accessorys_impact_looks_back_from_the_newest_sample() {
+        let history = history_of(&[1_000_000, 1_010_000, 1_020_000, 1_030_000]);
+        for (lookback_ms, want) in [(0, 1_030_000), (20, 1_010_000)] {
+            let sample = closest_sample(&history, [1; 6], lookback_ms, Some(u32::MAX));
+            assert_eq!(
+                sample.expect("a sample").timestamp,
+                want,
+                "{lookback_ms} ms"
+            );
+        }
     }
 
     #[test]

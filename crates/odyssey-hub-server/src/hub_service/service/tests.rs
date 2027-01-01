@@ -14,7 +14,7 @@ pub(crate) fn hub() -> HubService {
         device_list_change_sender: watch::Sender::default(),
         screen_calibrations: ScreenCalibrations::default(),
         screen_groups: ScreenGroupStore::default(),
-        shot_delays: ShotDelays::default(),
+        shot_lookbacks: ShotLookbacks::default(),
         accessories: AccessoryStore::default(),
         accessory_connections: watch::Sender::default(),
         accessory_radios: AccessoryRadios::new().0,
@@ -119,18 +119,18 @@ async fn subscribers_end_on_the_newest_accessory_map() {
     ));
 }
 
-/// A tracker's task can be seconds behind with its messages. A delay sent through them would
+/// A tracker's task can be seconds behind with its messages. A lookback sent through them would
 /// then replace the one that was set after it.
 #[tokio::test]
-async fn a_shot_delay_never_waits_for_the_trackers_task() {
+async fn a_shot_lookback_never_waits_for_the_trackers_task() {
     let hub = hub();
     let tracker = crate::device_list::tests::device(1);
     let device = hub.device(tracker.uuid);
     let (commands, mut tracker_task) = mpsc::channel(4);
     hub.device_list.serve(tracker, commands);
-    device.set_shot_delay(10);
-    device.set_shot_delay(20);
-    assert_eq!(device.shot_delay().await, 20);
+    device.set_shot_lookback(10);
+    device.set_shot_lookback(20);
+    assert_eq!(device.shot_lookback().await, 20);
     assert!(tracker_task.try_recv().is_err(), "nothing can set 10 again");
 }
 

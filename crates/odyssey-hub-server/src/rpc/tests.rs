@@ -193,7 +193,7 @@ async fn rpc_arguments_are_rejected_before_narrowing_or_mutating_state() {
         .await
         .unwrap_err();
     assert_eq!(error.code(), Code::InvalidArgument);
-    assert_eq!(server.0.device([1; 6]).shot_delay().await, 0);
+    assert_eq!(server.0.device([1; 6]).shot_lookback().await, 0);
     server
         .set_shot_delay(Request::new(SetShotDelayRequest {
             device: device(),
@@ -201,7 +201,7 @@ async fn rpc_arguments_are_rejected_before_narrowing_or_mutating_state() {
         }))
         .await
         .unwrap();
-    assert_eq!(server.0.device([1; 6]).shot_delay().await, u16::MAX);
+    assert_eq!(server.0.device([1; 6]).shot_lookback().await, u16::MAX);
 
     let error = server
         .get_screen_info_by_id(Request::new(ScreenInfoByIdRequest { id: 256 }))

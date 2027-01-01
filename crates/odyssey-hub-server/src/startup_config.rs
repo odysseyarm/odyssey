@@ -4,7 +4,7 @@ use std::sync::Arc;
 use nalgebra::Translation3;
 use odyssey_hub_common::config::{
     ConfigFile, ConfigLoadResult, SavedZero, UnreadableConfig, accessory_map_async,
-    device_shot_delays_async, screen_calibrations_async, screens_dir, sight_offsets_async,
+    device_shot_lookbacks_async, screen_calibrations_async, screens_dir, sight_offsets_async,
     ui_state_async, zeros_async,
 };
 use tokio::sync::Mutex;
@@ -25,7 +25,7 @@ pub(crate) struct StartupConfig {
     pub screen_groups: ScreenGroupStore,
     pub zeros: HashMap<[u8; 6], SavedZero<ZeroAnchor>>,
     pub sight_offsets: Arc<Mutex<HashMap<[u8; 6], Translation3<f32>>>>,
-    pub device_shot_delays: HashMap<[u8; 6], u16>,
+    pub device_shot_lookbacks: HashMap<[u8; 6], u16>,
     pub accessories: AccessoryStore,
     pub unreadable: Vec<UnreadableConfig>,
 }
@@ -76,9 +76,9 @@ impl StartupConfig {
             ConfigFile::SightOffsets,
             &mut unreadable,
         );
-        let device_shot_delays = take_value(
-            device_shot_delays_async().await,
-            ConfigFile::ShotDelays,
+        let device_shot_lookbacks = take_value(
+            device_shot_lookbacks_async().await,
+            ConfigFile::ShotLookbacks,
             &mut unreadable,
         );
         let accessories = take_value(
@@ -92,7 +92,7 @@ impl StartupConfig {
             screen_groups,
             zeros,
             sight_offsets: Arc::new(Mutex::new(sight_offsets)),
-            device_shot_delays,
+            device_shot_lookbacks,
             accessories: AccessoryStore::saved(accessories),
             unreadable,
         }
