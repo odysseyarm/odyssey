@@ -47,7 +47,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - With more than one screen, Home shows which one each tracker is on. It also marks trackers with a custom or auto exposure.
 - The exposure of an ATS Lite1 is at the top of its settings, and its buttons show there whether a change worked. Opening or reloading the camera settings no longer discards an exposure you typed.
 - A tracker's settings show its sight offset and shot lookback. **Change** opens Zero tracker for that tracker.
-- **Shot delay** is now called **Shot lookback**, and works as before. For each shot, Odyssey reads your aim from that many milliseconds earlier.
+- **Shot delay** is now called **Shot lookback**. For each shot, Odyssey reads your aim from that many milliseconds earlier. Zeroing with **Now** or the Z key uses your current aim. Before, it looked back too, although there was no shot.
 - The light, noise and area thresholds are under **Marker detection** in a tracker's **Details**. These settings stay open when you click somewhere else.
 - The camera and shot detection settings of a tracker come first in its **Details**, with **Save tracker settings** and **Try without saving** after the fields.
 - Calibration shows which screens already have a calibration.
