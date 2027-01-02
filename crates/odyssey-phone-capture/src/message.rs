@@ -190,6 +190,50 @@ mod tests {
     use crate::capture::tests::{bent, leaning, photo, resized, same_markers, solve_three, target};
 
     #[test]
+    fn the_format_stays_the_same() {
+        // The website's page and Desktop only fit together with the same format. If this has to
+        // change, `VERSION` has to change too.
+        let report = Report {
+            place: Place::Middle,
+            problem: None,
+            size: (1600, 1200),
+            screen: Some([[1.5, 2.5], [3.5, 2.5], [3.5, 4.5], [1.5, 4.5]]),
+            lights: vec![[5.5, 6.5]],
+        };
+        let solved = Message::Solved {
+            markers_m: Box::new([[0.5, 0.25, 0.125]; MARKERS]),
+            surface: Some(ScreenSurface {
+                columns: 2,
+                rows: 2,
+                positions_m: vec![[0.5, 1.5, 2.5]],
+            }),
+            down: Some([0.0, 1.0, 0.5]),
+            error_m: 0.001,
+            rms_px: 0.5,
+            spread_deg: 60.5,
+            report: report.clone(),
+        };
+        let refused = Message::Refused {
+            problem: "Too far".into(),
+        };
+        for (message, line) in [
+            (
+                Message::Photo { report },
+                r#"{"v":2,"type":"photo","report":{"place":"middle","problem":null,"size":[1600,1200],"screen":[[1.5,2.5],[3.5,2.5],[3.5,4.5],[1.5,4.5]],"lights":[[5.5,6.5]]}}"#,
+            ),
+            (refused, r#"{"v":2,"type":"refused","problem":"Too far"}"#),
+            (
+                solved,
+                r#"{"v":2,"type":"solved","markers_m":[[0.5,0.25,0.125],[0.5,0.25,0.125],[0.5,0.25,0.125],[0.5,0.25,0.125],[0.5,0.25,0.125],[0.5,0.25,0.125]],"surface":{"columns":2,"rows":2,"positions_m":[[0.5,1.5,2.5]]},"down":[0.0,1.0,0.5],"error_m":0.001,"rms_px":0.5,"spread_deg":60.5,"report":{"place":"middle","problem":null,"size":[1600,1200],"screen":[[1.5,2.5],[3.5,2.5],[3.5,4.5],[1.5,4.5]],"lights":[[5.5,6.5]]}}"#,
+            ),
+        ] {
+            assert_eq!(message.to_line(), line);
+        }
+        assert_eq!(Answer::Received.to_line(), r#"{"v":2,"type":"received"}"#);
+        assert_eq!(Answer::Invalid.to_line(), r#"{"v":2,"type":"invalid"}"#);
+    }
+
+    #[test]
     fn a_calibration_arrives_as_it_was_sent() {
         let solved = solve_three();
         let line = Message::solved(&solved).unwrap().to_line();

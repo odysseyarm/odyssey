@@ -260,6 +260,24 @@ mod tests {
     }
 
     #[test]
+    fn the_format_stays_the_same() {
+        // The website's page and Desktop only fit together with the same format. If this has to
+        // change, `VERSION` has to change too.
+        for (addresses, text) in [
+            (
+                2,
+                "AgMCMjEBPDw__HHHHHHHHAECA_r7_AAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZwKgBFCI-wKgBFSI-",
+            ),
+            (
+                3,
+                "AgUCMjEBPDw__HHHHHHHHAECA_r7_AAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZwKgBFCI-wKgBFSI-wKgBFiI-",
+            ),
+        ] {
+            assert_eq!(invite(addresses).encode(), text);
+        }
+    }
+
+    #[test]
     fn refuses_other_text_and_other_versions() {
         let text = invite(1).encode();
         for damaged in [

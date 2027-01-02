@@ -230,6 +230,18 @@ mod tests {
     }
 
     #[test]
+    fn the_format_stays_the_same() {
+        // The website's page and Desktop only fit together with the same format. If this has to
+        // change, `VERSION` has to change too.
+        let drop_box = DropBox::new([1; 6], &[2; 32]);
+        assert_eq!(drop_box.id(), "6Cu_usO9YjuNpeljiq-P_g");
+        assert_eq!(
+            hex::encode(drop_box.seal("a line", b"a photo", [3; 12])),
+            "02030303030303030303030303efd8529c142b5e74c696d71d44c2bb751f890183331264799edcadbdc82ec6129f"
+        );
+    }
+
+    #[test]
     fn notices_changes() {
         let drop_box = DropBox::new([1; 6], &[2; 32]);
         let sealed = drop_box.seal("a line", b"a photo", [3; 12]);
